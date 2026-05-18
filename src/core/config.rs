@@ -44,9 +44,11 @@ impl AppConfig {
         let app_host = values
             .get("APP_HOST")
             .cloned()
-            .unwrap_or_else(|| "127.0.0.1".to_owned());
+            .unwrap_or_else(|| "0.0.0.0".to_owned());
+        // Support Railway's injected PORT env var as fallback
         let app_port = values
             .get("APP_PORT")
+            .or_else(|| values.get("PORT"))
             .map(|value| {
                 value
                     .parse::<u16>()
