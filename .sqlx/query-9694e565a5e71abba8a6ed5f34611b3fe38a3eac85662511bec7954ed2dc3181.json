@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO translation_history (channel_id, user_msg, bot_msg) VALUES ($1, $2, $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9694e565a5e71abba8a6ed5f34611b3fe38a3eac85662511bec7954ed2dc3181"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM translation_history\n        WHERE channel_id = $1\n          AND id NOT IN (\n              SELECT id FROM translation_history\n              WHERE channel_id = $1\n              ORDER BY id DESC\n              LIMIT $2\n          )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "42dd413daa2b6f8086eec9e46a444d9949813e80b6609abbc5fd1dc4babe30c2"
+}
