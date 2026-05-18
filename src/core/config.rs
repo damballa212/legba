@@ -1,0 +1,174 @@
+use std::{collections::HashMap, env, fmt, net::SocketAddr};
+
+use crate::core::errors::{AppError, AppResult};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppConfig {
+    pub app_host: String,
+    pub app_port: u16,
+    pub database_url: String,
+    pub discord_bot_token: SecretString,
+    pub api_admin_token: SecretString,
+    pub rust_log: String,
+    pub openai_api_key: Option<SecretString>,
+    pub ai_enabled: bool,
+    pub ai_model: String,
+    pub ai_base_url: String,
+    /// Optional dedicated API key for translation (e.g. Gemini direct).
+    /// Falls back to openai_api_key if not set.
+    pub translation_api_key: Option<SecretString>,
+    pub translation_model: String,
+    pub translation_base_url: String,
+    pub translation_fallback_model: Option<String>,
+    /// OpenRouter model to use for audio transcription when Gemini rate-limits.
+    /// Defaults to "google/gemini-2.5-flash-preview-05-20" if not set.
+    pub transcription_fallback_model: String,
+}
+
+impl AppConfig {
+    pub fn from_env() -> AppResult<Self> {
+        Self::from_pairs(env::vars())
+    }
+
+    pub fn from_pairs<I, K, V>(pairs: I) -> AppResult<Self>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let values: HashMap<String, String> = pairs
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect();
+
+        let app_host = values
+            .get("APP_HOST")
+            .cloned()
+            .unwrap_or_else(|| "127.0.0.1".to_owned());
+        let app_port = values
+            .get("APP_PORT")
+            .map(|value| {
+                value
+                    .parse::<u16>()
+                    .map_err(|_| AppError::Config("APP_PORT must be a valid TCP port".to_owned()))
+            })
+            .transpose()?
+            .unwrap_or(8080);
+        let database_url = required(&values, "DATABASE_URL")?;
+        let discord_bot_token = SecretString::new(required(&values, "DISCORD_BOT_TOKEN")?);
+        let api_admin_token = SecretString::new(required(&values, "API_ADMIN_TOKEN")?);
+        let rust_log = values
+            .get("RUST_LOG")
+            .cloned()
+            .unwrap_or_else(|| "info".to_owned());
+
+        // AI configuration (optional)
+        let openai_api_key = values
+            .get("OPENAI_API_KEY")
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| SecretString::new(v.clone()));
+        let ai_enabled = values
+            .get("AI_ENABLED")
+            .map(|v| v.to_lowercase() == "true")
+            .unwrap_or(false);
+        let ai_model = values
+            .get("AI_MODEL")
+            .cloned()
+            .unwrap_or_else(|| "openai/gpt-4o-mini".to_owned());
+        let ai_base_url = values
+            .get("AI_BASE_URL")
+            .cloned()
+            .unwrap_or_else(|| "https://openrouter.ai/api/v1".to_owned());
+
+        let translation_api_key = values
+            .get("TRANSLATION_API_KEY")
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| SecretString::new(v.clone()));
+        let translation_model = values
+            .get("TRANSLATION_MODEL")
+            .cloned()
+            .unwrap_or_else(|| ai_model.clone());
+        let translation_base_url = values
+            .get("TRANSLATION_BASE_URL")
+            .cloned()
+            .unwrap_or_else(|| ai_base_url.clone());
+        let translation_fallback_model = values
+            .get("TRANSLATION_FALLBACK_MODEL")
+            .filter(|v| !v.trim().is_empty())
+            .cloned();
+        let transcription_fallback_model = values
+            .get("TRANSCRIPTION_FALLBACK_MODEL")
+            .filter(|v| !v.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| "google/gemini-2.5-flash-preview-05-20".to_owned());
+
+        Ok(Self {
+            app_host,
+            app_port,
+            database_url,
+            discord_bot_token,
+            api_admin_token,
+            rust_log,
+            openai_api_key,
+            ai_enabled,
+            ai_model,
+            ai_base_url,
+            translation_api_key,
+            translation_model,
+            translation_base_url,
+            translation_fallback_model,
+            transcription_fallback_model,
+        })
+    }
+
+    pub fn server_addr(&self) -> SocketAddr {
+        format!("{}:{}", self.app_host, self.app_port)
+            .parse()
+            .expect("AppConfig validation guarantees a valid socket address")
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub struct SecretString(String);
+
+impl SecretString {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    pub fn expose_secret(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretString(REDACTED)")
+    }
+}
+
+fn required(values: &HashMap<String, String>, key: &str) -> AppResult<String> {
+    values
+        .get(key)
+        .filter(|value| !value.trim().is_empty())
+        .cloned()
+        .ok_or_else(|| missing_config(values, key))
+}
+
+fn missing_config(values: &HashMap<String, String>, missing_key: &str) -> AppError {
+    let mut missing = vec![missing_key.to_owned()];
+    for key in ["API_ADMIN_TOKEN", "DATABASE_URL", "DISCORD_BOT_TOKEN"] {
+        if key != missing_key
+            && values
+                .get(key)
+                .filter(|value| !value.trim().is_empty())
+                .is_none()
+        {
+            missing.push(key.to_owned());
+        }
+    }
+    missing.sort();
+    missing.dedup();
+
+    AppError::Config(format!("missing required config: {}", missing.join(", ")))
+}
