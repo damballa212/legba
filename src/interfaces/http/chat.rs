@@ -24,6 +24,7 @@ pub struct ChatRequest {
 
 #[derive(Debug, Serialize)]
 pub struct ChatResponse {
+    pub question_a: String,
     pub question_b: String,
     pub answer_a: String,
     pub answer_b: String,
@@ -104,11 +105,12 @@ pub async fn chat(
     let system = format!(
         "You are a helpful assistant embedded in a Discord server where members speak \
          Venezuelan {la} and {lb} (some with Kansai dialect). \
-         Answer the user's question concisely AND translate the question to {lb}. \
+         Answer the user's question concisely AND provide the question in both languages. \
          Keep answers brief and natural — this is chat, not an essay.{search_note} \
          Respond with ONLY valid JSON, no text outside it: \
-         {{\"{}\":\"your {la} answer\",\"{}\":\"your {lb} answer\",\"q_{}\":\"question translated to {lb}\"}}",
-        a_code, b_code, b_code,
+         {{\"{}\":\"answer in {la}\",\"{}\":\"answer in {lb}\",\
+           \"q_{}\":\"question in {la}\",\"q_{}\":\"question in {lb}\"}}",
+        a_code, b_code, a_code, b_code,
     );
 
     let messages: Vec<Value> = vec![
@@ -153,6 +155,13 @@ pub async fn chat(
         .trim()
         .to_owned();
 
+    let question_a = parsed
+        .get(format!("q_{a_code}"))
+        .and_then(Value::as_str)
+        .unwrap_or(question.as_str())
+        .trim()
+        .to_owned();
+
     let question_b = parsed
         .get(format!("q_{b_code}"))
         .and_then(Value::as_str)
@@ -163,6 +172,7 @@ pub async fn chat(
     Ok((
         StatusCode::OK,
         Json(ChatResponse {
+            question_a,
             question_b,
             answer_a,
             answer_b,
