@@ -112,7 +112,11 @@ pub fn build_messages(
         }
     }
 
-    let target_label = if lang_a == "es" { "Japanese" } else { "Spanish" };
+    let (lang_label_a, lang_label_b) = if lang_a == "es" {
+        ("Spanish", "Japanese")
+    } else {
+        ("Japanese", "Spanish")
+    };
 
     let mut messages = vec![json!({"role": "system", "content": system_content})];
 
@@ -124,7 +128,9 @@ pub fn build_messages(
 
     messages.push(json!({
         "role": "system",
-        "content": format!("Translate the following message to {target_label}. Output only the translation.")
+        "content": format!(
+            "Translate the following message. If it is {lang_label_a} → output {lang_label_b}. If it is {lang_label_b} → output {lang_label_a}. Output only the translation."
+        )
     }));
     messages.push(json!({"role": "user", "content": text}));
 
