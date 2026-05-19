@@ -10,7 +10,7 @@ use tracing::{info, instrument};
 
 use crate::{
     app::AppState,
-    core::errors::AppError,
+    core::{errors::AppError, search::tavily_search},
     interfaces::http::{ai::AppErrorResponse, translate::call_with_fallback},
 };
 
@@ -87,11 +87,25 @@ pub async fn chat(
     let a_code = body.lang_a.to_lowercase();
     let b_code = body.lang_b.to_lowercase();
 
+    // Optional web search context
+    let search_context = if let Some(key) = state.config.tavily_api_key.as_ref() {
+        tavily_search(key.expose_secret(), &question).await
+    } else {
+        None
+    };
+
+    let search_note = match &search_context {
+        Some(ctx) => format!(
+            "\n\nCurrent web search results for this question (use these as your primary source):\n{ctx}"
+        ),
+        None => String::new(),
+    };
+
     let system = format!(
         "You are a helpful assistant embedded in a Discord server where members speak \
          Venezuelan {la} and {lb} (some with Kansai dialect). \
          Answer the user's question concisely AND translate the question to {lb}. \
-         Keep answers brief and natural — this is chat, not an essay. \
+         Keep answers brief and natural — this is chat, not an essay.{search_note} \
          Respond with ONLY valid JSON, no text outside it: \
          {{\"{}\":\"your {la} answer\",\"{}\":\"your {lb} answer\",\"q_{}\":\"question translated to {lb}\"}}",
         a_code, b_code, b_code,

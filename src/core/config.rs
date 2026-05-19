@@ -23,6 +23,7 @@ pub struct AppConfig {
     /// OpenRouter model to use for audio transcription when Gemini rate-limits.
     /// Defaults to "google/gemini-2.5-flash-preview-05-20" if not set.
     pub transcription_fallback_model: String,
+    pub tavily_api_key: Option<SecretString>,
 }
 
 impl AppConfig {
@@ -103,6 +104,10 @@ impl AppConfig {
             .filter(|v| !v.trim().is_empty())
             .cloned()
             .unwrap_or_else(|| "google/gemini-2.5-flash-preview-05-20".to_owned());
+        let tavily_api_key = values
+            .get("TAVILY_API_KEY")
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| SecretString::new(v.clone()));
 
         Ok(Self {
             app_host,
@@ -120,6 +125,7 @@ impl AppConfig {
             translation_base_url,
             translation_fallback_model,
             transcription_fallback_model,
+            tavily_api_key,
         })
     }
 

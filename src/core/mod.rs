@@ -11,4 +11,5 @@ pub mod logging;
 pub mod permissions;
 pub mod plans;
 pub mod safety;
+pub mod search;
 pub mod translation;
