@@ -170,7 +170,7 @@ pub async fn translate(
 }
 
 /// Call primary model; on failure try fallback with its own base_url and api_key.
-async fn call_with_fallback(
+pub(crate) async fn call_with_fallback(
     model: &str,
     fallback_model: Option<&str>,
     base_url: &str,
@@ -193,13 +193,13 @@ async fn call_with_fallback(
     }
 }
 
-fn is_gemini_model(model: &str) -> bool {
+pub(crate) fn is_gemini_model(model: &str) -> bool {
     model.starts_with("gemini-")
 }
 
 /// Convierte mensajes formato OpenAI → formato nativo Gemini.
 /// Mensajes "system" van a system_instruction; "assistant" se renombra a "model".
-fn to_gemini_contents(messages: &[Value]) -> (String, Vec<Value>) {
+pub(crate) fn to_gemini_contents(messages: &[Value]) -> (String, Vec<Value>) {
     let mut system_parts: Vec<&str> = Vec::new();
     let mut contents: Vec<Value> = Vec::new();
 
@@ -223,7 +223,7 @@ fn to_gemini_contents(messages: &[Value]) -> (String, Vec<Value>) {
     (system_parts.join("\n\n"), contents)
 }
 
-async fn call_model(
+pub(crate) async fn call_model(
     model: &str,
     base_url: &str,
     api_key: &str,
@@ -271,7 +271,7 @@ async fn call_model(
         .ok_or_else(|| AppError::Discord("Empty translation response".to_owned()))
 }
 
-async fn call_gemini_native(
+pub(crate) async fn call_gemini_native(
     model: &str,
     api_key: &str,
     messages: &[Value],

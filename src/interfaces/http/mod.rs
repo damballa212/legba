@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod ai;
 pub mod audit;
+pub mod chat;
 pub mod guilds;
 pub mod health;
 pub mod plans;
