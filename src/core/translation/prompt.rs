@@ -93,20 +93,23 @@ Assistant: ¿En serio? ¡Eso está de pinga!"#;
 pub fn build_messages(
     text: &str,
     lang_a: &str,
-    lang_b: &str,
+    _lang_b: &str,
     history: &[HistoryEntry],
     speakers: &[Speaker],
 ) -> Vec<Value> {
     let mut system_content = SYSTEM_BASE.to_owned();
 
-    // Inject speaker context
+    // Inject speaker context as a tiebreaker hint only
     if !speakers.is_empty() {
-        system_content.push_str("\n\nActive speakers in this channel:\n");
+        system_content.push_str(
+            "\n\nKnown language tendencies (use ONLY to resolve truly ambiguous messages — \
+             do NOT let this override the language you detect in the current message):\n",
+        );
         for s in speakers {
             let desc = if s.lang == "es" {
-                "native Venezuelan Spanish speaker"
+                "tends to write in Spanish"
             } else {
-                "native Japanese speaker (may use Kansai dialect)"
+                "tends to write in Japanese"
             };
             system_content.push_str(&format!("- {}: {}\n", s.username, desc));
         }

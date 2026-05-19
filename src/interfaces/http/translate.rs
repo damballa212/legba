@@ -139,14 +139,19 @@ pub async fn translate(
         let translated_clone = translated.clone();
         let source_lang_clone = source_lang.clone();
         let username = body.username.clone();
+        let text_is_unambiguous = is_unambiguous_lang(&text);
 
         tokio::spawn(async move {
             if let Err(e) = push_history(&pool, &channel_id, &text_clone, &translated_clone).await {
                 warn!(error = %e, "failed to save translation history");
             }
-            if let Some(uname) = username {
-                if let Err(e) = update_speaker(&pool, &channel_id, &uname, &source_lang_clone).await {
-                    warn!(error = %e, "failed to update speaker");
+            // Only update speaker when the message clearly identifies a language.
+            // Short, emoji-only, or mixed messages don't reliably indicate native language.
+            if text_is_unambiguous {
+                if let Some(uname) = username {
+                    if let Err(e) = update_speaker(&pool, &channel_id, &uname, &source_lang_clone).await {
+                        warn!(error = %e, "failed to update speaker");
+                    }
                 }
             }
         });
@@ -315,6 +320,36 @@ async fn call_gemini_native(
         .as_str()
         .map(|s| s.trim().to_owned())
         .ok_or_else(|| AppError::Discord("Empty Gemini response".to_owned()))
+}
+
+/// Returns true only when the message contains enough unambiguous characters
+/// to reliably identify the sender's language. Short messages, emoji-only,
+/// or heavily mixed content return false so we don't corrupt the speaker table.
+fn is_unambiguous_lang(text: &str) -> bool {
+    let japanese = text
+        .chars()
+        .filter(|&c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF))
+        .count();
+    let latin = text
+        .chars()
+        .filter(|&c| c.is_ascii_alphabetic())
+        .count();
+
+    let total = japanese + latin;
+    if total < 4 {
+        return false; // Too short to be reliable
+    }
+
+    // Clear Japanese: has Japanese chars, almost no Latin
+    if japanese >= 2 && latin <= 2 {
+        return true;
+    }
+    // Clear Latin/Spanish: enough ASCII letters, no Japanese
+    if latin >= 4 && japanese == 0 {
+        return true;
+    }
+
+    false // Mixed or ambiguous
 }
 
 /// Detect source/target languages from input and output texts.
