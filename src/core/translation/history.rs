@@ -12,7 +12,8 @@ pub struct HistoryEntry {
 
 #[derive(Debug, Clone)]
 pub struct Speaker {
-    pub username: String,
+    pub user_id: String,
+    pub display_name: String,
     pub lang: String,
 }
 
@@ -85,18 +86,19 @@ pub async fn push_history(
 
 /// Return known speakers for a channel (who speaks what language).
 pub async fn get_speakers(pool: &PgPool, channel_id: &str) -> AppResult<Vec<Speaker>> {
-    let rows = sqlx::query!(
-        "SELECT username, lang FROM translation_speakers WHERE channel_id = $1 ORDER BY seen_at ASC",
-        channel_id,
+    let rows = sqlx::query_as::<_, (String, Option<String>, String)>(
+        "SELECT user_id, display_name, lang FROM translation_speakers WHERE channel_id = $1 ORDER BY seen_at ASC",
     )
+    .bind(channel_id)
     .fetch_all(pool)
     .await?;
 
     Ok(rows
         .into_iter()
-        .map(|r| Speaker {
-            username: r.username,
-            lang: r.lang,
+        .map(|(user_id, display_name, lang)| Speaker {
+            user_id,
+            display_name: display_name.unwrap_or_default(),
+            lang,
         })
         .collect())
 }
@@ -105,20 +107,22 @@ pub async fn get_speakers(pool: &PgPool, channel_id: &str) -> AppResult<Vec<Spea
 pub async fn update_speaker(
     pool: &PgPool,
     channel_id: &str,
-    username: &str,
+    user_id: &str,
+    display_name: &str,
     lang: &str,
 ) -> AppResult<()> {
-    sqlx::query!(
+    sqlx::query(
         r#"
-        INSERT INTO translation_speakers (channel_id, username, lang, seen_at)
-        VALUES ($1, $2, $3, now())
-        ON CONFLICT (channel_id, username)
-        DO UPDATE SET lang = EXCLUDED.lang, seen_at = now()
+        INSERT INTO translation_speakers (channel_id, user_id, display_name, lang, seen_at)
+        VALUES ($1, $2, $3, $4, now())
+        ON CONFLICT (channel_id, user_id)
+        DO UPDATE SET display_name = EXCLUDED.display_name, lang = EXCLUDED.lang, seen_at = now()
         "#,
-        channel_id,
-        username,
-        lang,
     )
+    .bind(channel_id)
+    .bind(user_id)
+    .bind(display_name)
+    .bind(lang)
     .execute(pool)
     .await?;
 

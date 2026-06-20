@@ -25,6 +25,7 @@ pub struct TranscribeLiveRequest {
     pub lang_a: String,
     pub lang_b: String,
     pub username: Option<String>,
+    pub user_id: Option<String>,
     pub channel_id: Option<String>,
 }
 
@@ -108,14 +109,15 @@ pub async fn transcribe_live(
         let transcript = tx.transcript.clone();
         let translated = tx.translated.clone();
         let source_lang = tx.source_lang.clone();
-        let username = body.username.clone();
+        let sender_user_id = body.user_id.clone();
+        let sender_display_name = body.username.clone().unwrap_or_default();
 
         tokio::spawn(async move {
             if let Err(e) = push_history(&pool, &channel_id, &transcript, &translated).await {
                 warn!(error = %e, "failed to save live history");
             }
-            if let Some(uname) = username {
-                if let Err(e) = update_speaker(&pool, &channel_id, &uname, &source_lang).await {
+            if let Some(uid) = sender_user_id {
+                if let Err(e) = update_speaker(&pool, &channel_id, &uid, &sender_display_name, &source_lang).await {
                     warn!(error = %e, "failed to update live speaker");
                 }
             }

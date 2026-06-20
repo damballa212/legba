@@ -29,9 +29,11 @@ pub struct TranscribeRequest {
     pub lang_a: String,
     pub lang_b: String,
     pub username: Option<String>,
+    pub user_id: Option<String>,
     pub channel_id: Option<String>,
-    /// ID of the original voice message — used to reply from the TTS task.
     pub message_id: Option<String>,
+    #[serde(default)]
+    pub extra_langs: Vec<String>,
 }
 
 /// Lean response — only text. Audio is posted to Discord asynchronously.
@@ -88,6 +90,7 @@ pub async fn transcribe(
     info!(bytes = audio_bytes.len(), mime = %body.mime_type, "transcribing audio");
 
     // Transcribe + translate (single Gemini multimodal call)
+    let extra_langs: Vec<String> = body.extra_langs.iter().map(|l| l.to_lowercase()).collect();
     let tx = call_gemini_transcribe(
         &gemini_key,
         &state.config.translation_model,
@@ -95,6 +98,7 @@ pub async fn transcribe(
         &body.mime_type,
         &lang_a,
         &lang_b,
+        &extra_langs,
     )
     .await
     .map_err(AppErrorResponse)?;
@@ -129,20 +133,20 @@ pub async fn transcribe(
         }
     });
 
-    // Persist history + speaker asynchronously
     if let Some(pool) = state.db.as_ref() {
         let pool = pool.clone();
         let transcript = tx.transcript.clone();
         let translated = tx.translated.clone();
         let source_lang = tx.source_lang.clone();
-        let username = body.username.clone();
+        let sender_user_id = body.user_id.clone();
+        let sender_display_name = body.username.clone().unwrap_or_default();
 
         tokio::spawn(async move {
             if let Err(e) = push_history(&pool, &channel_id, &transcript, &translated).await {
                 warn!(error = %e, "failed to save transcription history");
             }
-            if let Some(uname) = username {
-                if let Err(e) = update_speaker(&pool, &channel_id, &uname, &source_lang).await {
+            if let Some(uid) = sender_user_id {
+                if let Err(e) = update_speaker(&pool, &channel_id, &uid, &sender_display_name, &source_lang).await {
                     warn!(error = %e, "failed to update speaker from audio");
                 }
             }
@@ -262,23 +266,43 @@ async fn call_gemini_transcribe(
     mime_type: &str,
     lang_a: &str,
     lang_b: &str,
+    extra_langs: &[String],
 ) -> Result<GeminiTranscribeResponse, AppError> {
     let name_a = lang_full_name(lang_a);
     let name_b = lang_full_name(lang_b);
     let slang = slang_context(lang_a, lang_b);
 
+    let mut lang_list = format!("'{lang_a}' ({name_a}) or '{lang_b}' ({name_b})");
+    for extra in extra_langs {
+        let extra_name = lang_full_name(extra);
+        lang_list.push_str(&format!(" or '{extra}' ({extra_name})"));
+    }
+
+    let mut direction = format!(
+        "If {name_a} → translate to {name_b}. If {name_b} → translate to {name_a}."
+    );
+    for extra in extra_langs {
+        let extra_name = lang_full_name(extra);
+        direction.push_str(&format!(" If {extra_name} → translate to {name_a}."));
+    }
+
+    let mut valid_codes = format!("\"{lang_a}\" or \"{lang_b}\"");
+    for extra in extra_langs {
+        valid_codes.push_str(&format!(" or \"{extra}\""));
+    }
+
     let prompt = format!(
-        "You are processing a Discord voice message between {name_a} and {name_b} speakers.\n\
+        "You are processing a Discord voice message in a language exchange channel.\n\
          \n\
          Tasks:\n\
          1. Transcribe the speech in the audio exactly as spoken.\n\
-         2. Detect the language: '{lang_a}' or '{lang_b}'.\n\
-         3. Translate to the other language using natural, colloquial tone.\n\
+         2. Detect the language: {lang_list}.\n\
+         3. Translate to the other language using natural, colloquial tone. {direction}\n\
          \n\
          {slang}\n\
          \n\
          Respond ONLY with a JSON object, no markdown:\n\
-         {{\"transcript\":\"...\",\"source_lang\":\"{lang_a}_or_{lang_b}\",\"target_lang\":\"{lang_a}_or_{lang_b}\",\"translated\":\"...\"}}"
+         {{\"transcript\":\"...\",\"source_lang\":{valid_codes},\"target_lang\":{valid_codes},\"translated\":\"...\"}}"
     );
 
     let payload = json!({
@@ -418,7 +442,7 @@ fn compute_waveform(pcm: &[u8], n: usize) -> Vec<u8> {
 fn tts_voice_for_lang(lang: &str) -> &'static str {
     match lang {
         "ja" => "Gacrux",
-        "ru" => "Charon",
+        "ru" | "ky" => "Charon",
         _ => "Algenib",
     }
 }

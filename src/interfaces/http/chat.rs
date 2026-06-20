@@ -72,8 +72,9 @@ pub async fn chat(
 
     let fallback_api_key = state
         .config
-        .openai_api_key
+        .translation_fallback_api_key
         .as_ref()
+        .or(state.config.openai_api_key.as_ref())
         .map(|k| k.expose_secret().to_owned())
         .unwrap_or_else(|| api_key.clone());
 

@@ -27,10 +27,11 @@ pub struct TranslateRequest {
     pub text: String,
     pub lang_a: String,
     pub lang_b: String,
-    /// Discord username of the sender (for speaker tracking)
     pub username: Option<String>,
-    /// Discord channel ID (for history and speaker context)
+    pub user_id: Option<String>,
     pub channel_id: Option<String>,
+    #[serde(default)]
+    pub extra_langs: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -43,9 +44,6 @@ pub struct TranslateResponse {
 }
 
 /// POST /guilds/{guild_id}/translate
-///
-/// Translates text using the configured model with conversation history and
-/// speaker context. Falls back to TRANSLATION_FALLBACK_MODEL on error.
 #[instrument(skip(state), name = "http.translate")]
 pub async fn translate(
     State(state): State<AppState>,
@@ -95,9 +93,9 @@ pub async fn translate(
 
     let lang_a = body.lang_a.to_lowercase();
     let lang_b = body.lang_b.to_lowercase();
+    let extra_langs: Vec<String> = body.extra_langs.iter().map(|l| l.to_lowercase()).collect();
     let channel_id = body.channel_id.as_deref().unwrap_or("unknown");
 
-    // Load history and speaker context from DB (if DB available)
     let (history, speakers) = if let Some(pool) = state.db.as_ref() {
         let h = get_history(pool, channel_id).await.unwrap_or_default();
         let s = get_speakers(pool, channel_id).await.unwrap_or_default();
@@ -106,7 +104,16 @@ pub async fn translate(
         (vec![], vec![])
     };
 
-    let messages = build_messages(&text, &lang_a, &lang_b, &history, &speakers);
+    let messages = build_messages(
+        &text,
+        &lang_a,
+        &lang_b,
+        &extra_langs,
+        &history,
+        &speakers,
+        body.user_id.as_deref(),
+        body.username.as_deref(),
+    );
 
     let fallback2 = state.config.translation_fallback2_model.as_deref().map(|m| {
         ModelSlot { model: m, base_url: &fallback2_base_url, api_key: &fallback2_api_key }
@@ -125,16 +132,16 @@ pub async fn translate(
     .await
     .map_err(AppErrorResponse)?;
 
-    let translated = translated_raw.trim().to_owned();
+    // Parse structured JSON response; fall back to raw text + character detection
+    let (translated, source_lang, target_lang) = parse_translation_response(
+        &translated_raw, &text, &lang_a, &lang_b,
+    );
+
     if translated.is_empty() {
         return Err(AppErrorResponse(AppError::Discord(
             "Translation returned empty response".to_owned(),
         )));
     }
-
-    // Detect source/target based on which language was NOT produced
-    // Simple heuristic: if output contains Japanese characters it's JA, else ES
-    let (source_lang, target_lang) = detect_langs(&text, &translated, &lang_a, &lang_b);
 
     info!(
         source = %source_lang,
@@ -144,25 +151,23 @@ pub async fn translate(
         "translation complete"
     );
 
-    // Persist history and update speaker asynchronously (don't block response)
     if let Some(pool) = state.db.as_ref() {
         let pool = pool.clone();
         let channel_id = channel_id.to_owned();
         let text_clone = text.clone();
         let translated_clone = translated.clone();
         let source_lang_clone = source_lang.clone();
-        let username = body.username.clone();
+        let sender_user_id = body.user_id.clone();
+        let sender_display_name = body.username.clone().unwrap_or_default();
         let text_is_unambiguous = is_unambiguous_lang(&text);
 
         tokio::spawn(async move {
             if let Err(e) = push_history(&pool, &channel_id, &text_clone, &translated_clone).await {
                 warn!(error = %e, "failed to save translation history");
             }
-            // Only update speaker when the message clearly identifies a language.
-            // Short, emoji-only, or mixed messages don't reliably indicate native language.
             if text_is_unambiguous {
-                if let Some(uname) = username {
-                    if let Err(e) = update_speaker(&pool, &channel_id, &uname, &source_lang_clone).await {
+                if let Some(uid) = sender_user_id {
+                    if let Err(e) = update_speaker(&pool, &channel_id, &uid, &sender_display_name, &source_lang_clone).await {
                         warn!(error = %e, "failed to update speaker");
                     }
                 }
@@ -180,6 +185,72 @@ pub async fn translate(
             model_used,
         }),
     ))
+}
+
+/// Parse LLM response as JSON {translated, source_lang}. Fall back to raw text + character detection.
+fn parse_translation_response(
+    raw: &str,
+    input: &str,
+    lang_a: &str,
+    lang_b: &str,
+) -> (String, String, String) {
+    let trimmed = raw.trim();
+
+    // Try JSON parse
+    if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+        if let Some(translated) = parsed["translated"].as_str() {
+            let translated = translated.trim().to_owned();
+            let source = parsed["source_lang"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+
+            if !translated.is_empty() && !source.is_empty() {
+                let target = if source == lang_a {
+                    lang_b.to_owned()
+                } else {
+                    lang_a.to_owned()
+                };
+                return (translated, source, target);
+            }
+        }
+    }
+
+    // Strip markdown JSON fences if present
+    let stripped = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .and_then(|s| s.strip_suffix("```"))
+        .unwrap_or(trimmed)
+        .trim();
+
+    if stripped != trimmed {
+        if let Ok(parsed) = serde_json::from_str::<Value>(stripped) {
+            if let Some(translated) = parsed["translated"].as_str() {
+                let translated = translated.trim().to_owned();
+                let source = parsed["source_lang"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+
+                if !translated.is_empty() && !source.is_empty() {
+                    let target = if source == lang_a {
+                        lang_b.to_owned()
+                    } else {
+                        lang_a.to_owned()
+                    };
+                    return (translated, source, target);
+                }
+            }
+        }
+    }
+
+    // Fallback: use raw text as translation, detect language by characters
+    warn!(raw = %trimmed, "LLM did not return valid JSON, falling back to character detection");
+    let (source, target) = detect_langs_by_chars(input, trimmed, lang_a, lang_b);
+    (trimmed.to_owned(), source, target)
 }
 
 pub(crate) struct ModelSlot<'a> {
@@ -234,8 +305,6 @@ fn is_reasoning_model(model: &str) -> bool {
     model.starts_with("gpt-5") || model.starts_with("o3") || model.starts_with("o4")
 }
 
-/// Convierte mensajes formato OpenAI → formato nativo Gemini.
-/// Mensajes "system" van a system_instruction; "assistant" se renombra a "model".
 pub(crate) fn to_gemini_contents(messages: &[Value]) -> (String, Vec<Value>) {
     let mut system_parts: Vec<&str> = Vec::new();
     let mut contents: Vec<Value> = Vec::new();
@@ -260,8 +329,6 @@ pub(crate) fn to_gemini_contents(messages: &[Value]) -> (String, Vec<Value>) {
     (system_parts.join("\n\n"), contents)
 }
 
-/// Converts "system" messages to "developer" role for reasoning models,
-/// which don't support the "system" role.
 fn to_reasoning_messages(messages: &[Value]) -> Vec<Value> {
     messages.iter().map(|msg| {
         if msg["role"].as_str() == Some("system") {
@@ -346,6 +413,7 @@ pub(crate) async fn call_gemini_native(
         "generationConfig": {
             "maxOutputTokens": 400,
             "temperature": 0.1,
+            "responseMimeType": "application/json",
             "thinkingConfig": {"thinkingBudget": 0}
         }
     });
@@ -393,8 +461,7 @@ fn is_cyrillic_char(c: char) -> bool {
 }
 
 /// Returns true only when the message contains enough unambiguous characters
-/// to reliably identify the sender's language. Short messages, emoji-only,
-/// or heavily mixed content return false so we don't corrupt the speaker table.
+/// to reliably identify the sender's language.
 fn is_unambiguous_lang(text: &str) -> bool {
     let japanese: usize = text.chars().filter(|&c| is_japanese_char(c)).count();
     let cyrillic: usize = text.chars().filter(|&c| is_cyrillic_char(c)).count();
@@ -418,8 +485,8 @@ fn is_unambiguous_lang(text: &str) -> bool {
     false
 }
 
-/// Detect source/target languages from input and output texts.
-fn detect_langs(input: &str, output: &str, lang_a: &str, lang_b: &str) -> (String, String) {
+/// Fallback character-based language detection when JSON parsing fails.
+fn detect_langs_by_chars(input: &str, output: &str, lang_a: &str, lang_b: &str) -> (String, String) {
     let output_has_japanese = output.chars().any(|c| is_japanese_char(c));
     let output_has_cyrillic = output.chars().any(|c| is_cyrillic_char(c));
     let input_has_japanese = input.chars().any(|c| is_japanese_char(c));
@@ -434,7 +501,7 @@ fn detect_langs(input: &str, output: &str, lang_a: &str, lang_b: &str) -> (Strin
     } else if input_has_cyrillic {
         ("ru", "es")
     } else {
-        (lang_a.as_ref(), lang_b.as_ref())
+        (lang_a, lang_b)
     };
 
     (src.to_owned(), tgt.to_owned())
