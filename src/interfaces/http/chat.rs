@@ -11,7 +11,7 @@ use tracing::{info, instrument};
 use crate::{
     app::AppState,
     core::{errors::AppError, search::tavily_search},
-    interfaces::http::{ai::AppErrorResponse, translate::call_with_fallback},
+    interfaces::http::{ai::AppErrorResponse, translate::{call_with_fallback, ModelSlot}},
 };
 
 #[derive(Debug, Deserialize)]
@@ -121,6 +121,17 @@ pub async fn chat(
 
     let started_at = Instant::now();
 
+    let fb2_api_key = state
+        .config
+        .translation_fallback2_api_key
+        .as_ref()
+        .or(state.config.openai_api_key.as_ref())
+        .map(|k| k.expose_secret().to_owned())
+        .unwrap_or_else(|| api_key.clone());
+    let fallback2 = state.config.translation_fallback2_model.as_deref().map(|m| {
+        ModelSlot { model: m, base_url: &state.config.translation_fallback2_base_url, api_key: &fb2_api_key }
+    });
+
     let (raw, model_used) = call_with_fallback(
         &state.config.translation_model,
         state.config.translation_fallback_model.as_deref(),
@@ -128,6 +139,7 @@ pub async fn chat(
         &api_key,
         &state.config.ai_base_url,
         &fallback_api_key,
+        fallback2.as_ref(),
         &messages,
     )
     .await

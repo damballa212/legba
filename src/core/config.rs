@@ -20,6 +20,11 @@ pub struct AppConfig {
     pub translation_model: String,
     pub translation_base_url: String,
     pub translation_fallback_model: Option<String>,
+    pub translation_fallback_api_key: Option<SecretString>,
+    pub translation_fallback_base_url: String,
+    pub translation_fallback2_model: Option<String>,
+    pub translation_fallback2_base_url: String,
+    pub translation_fallback2_api_key: Option<SecretString>,
     /// OpenRouter model to use for audio transcription when Gemini rate-limits.
     /// Defaults to "google/gemini-2.5-flash-preview-05-20" if not set.
     pub transcription_fallback_model: String,
@@ -99,6 +104,26 @@ impl AppConfig {
             .get("TRANSLATION_FALLBACK_MODEL")
             .filter(|v| !v.trim().is_empty())
             .cloned();
+        let translation_fallback_api_key = values
+            .get("TRANSLATION_FALLBACK_API_KEY")
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| SecretString::new(v.clone()));
+        let translation_fallback_base_url = values
+            .get("TRANSLATION_FALLBACK_BASE_URL")
+            .cloned()
+            .unwrap_or_else(|| ai_base_url.clone());
+        let translation_fallback2_model = values
+            .get("TRANSLATION_FALLBACK2_MODEL")
+            .filter(|v| !v.trim().is_empty())
+            .cloned();
+        let translation_fallback2_base_url = values
+            .get("TRANSLATION_FALLBACK2_BASE_URL")
+            .cloned()
+            .unwrap_or_else(|| ai_base_url.clone());
+        let translation_fallback2_api_key = values
+            .get("TRANSLATION_FALLBACK2_API_KEY")
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| SecretString::new(v.clone()));
         let transcription_fallback_model = values
             .get("TRANSCRIPTION_FALLBACK_MODEL")
             .filter(|v| !v.trim().is_empty())
@@ -124,6 +149,11 @@ impl AppConfig {
             translation_model,
             translation_base_url,
             translation_fallback_model,
+            translation_fallback_api_key,
+            translation_fallback_base_url,
+            translation_fallback2_model,
+            translation_fallback2_base_url,
+            translation_fallback2_api_key,
             transcription_fallback_model,
             tavily_api_key,
         })

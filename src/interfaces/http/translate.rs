@@ -67,14 +67,23 @@ pub async fn translate(
         .expose_secret()
         .to_owned();
 
-    // Fallback uses OpenRouter credentials (not the Gemini-specific ones)
     let fallback_api_key = state
         .config
-        .openai_api_key
+        .translation_fallback_api_key
         .as_ref()
+        .or(state.config.openai_api_key.as_ref())
         .map(|k| k.expose_secret().to_owned())
         .unwrap_or_else(|| api_key.clone());
-    let fallback_base_url = state.config.ai_base_url.clone();
+    let fallback_base_url = state.config.translation_fallback_base_url.clone();
+
+    let fallback2_api_key = state
+        .config
+        .translation_fallback2_api_key
+        .as_ref()
+        .or(state.config.openai_api_key.as_ref())
+        .map(|k| k.expose_secret().to_owned())
+        .unwrap_or_else(|| api_key.clone());
+    let fallback2_base_url = state.config.translation_fallback2_base_url.clone();
 
     let started_at = Instant::now();
     let text = body.text.trim().to_owned();
@@ -99,7 +108,10 @@ pub async fn translate(
 
     let messages = build_messages(&text, &lang_a, &lang_b, &history, &speakers);
 
-    // Try primary model, fall back if it fails
+    let fallback2 = state.config.translation_fallback2_model.as_deref().map(|m| {
+        ModelSlot { model: m, base_url: &fallback2_base_url, api_key: &fallback2_api_key }
+    });
+
     let (translated_raw, model_used) = call_with_fallback(
         &state.config.translation_model,
         state.config.translation_fallback_model.as_deref(),
@@ -107,6 +119,7 @@ pub async fn translate(
         &api_key,
         &fallback_base_url,
         &fallback_api_key,
+        fallback2.as_ref(),
         &messages,
     )
     .await
@@ -169,7 +182,13 @@ pub async fn translate(
     ))
 }
 
-/// Call primary model; on failure try fallback with its own base_url and api_key.
+pub(crate) struct ModelSlot<'a> {
+    pub model: &'a str,
+    pub base_url: &'a str,
+    pub api_key: &'a str,
+}
+
+/// Call primary model; on failure try fallback1, then fallback2.
 pub(crate) async fn call_with_fallback(
     model: &str,
     fallback_model: Option<&str>,
@@ -177,24 +196,42 @@ pub(crate) async fn call_with_fallback(
     api_key: &str,
     fallback_base_url: &str,
     fallback_api_key: &str,
+    fallback2: Option<&ModelSlot<'_>>,
     messages: &[serde_json::Value],
 ) -> Result<(String, String), AppError> {
     match call_model(model, base_url, api_key, messages).await {
-        Ok(text) => Ok((text, model.to_owned())),
+        Ok(text) => return Ok((text, model.to_owned())),
         Err(e) => {
             if let Some(fb) = fallback_model {
-                warn!(primary = %model, fallback = %fb, error = %e, "primary model failed, trying fallback");
-                let text = call_model(fb, fallback_base_url, fallback_api_key, messages).await?;
-                Ok((text, fb.to_owned()))
-            } else {
-                Err(e)
+                warn!(primary = %model, fallback = %fb, error = %e, "primary failed, trying fallback1");
+                match call_model(fb, fallback_base_url, fallback_api_key, messages).await {
+                    Ok(text) => return Ok((text, fb.to_owned())),
+                    Err(e2) => {
+                        if let Some(fb2) = fallback2 {
+                            warn!(fallback1 = %fb, fallback2 = %fb2.model, error = %e2, "fallback1 failed, trying fallback2");
+                            let text = call_model(fb2.model, fb2.base_url, fb2.api_key, messages).await?;
+                            return Ok((text, fb2.model.to_owned()));
+                        }
+                        return Err(e2);
+                    }
+                }
             }
+            if let Some(fb2) = fallback2 {
+                warn!(primary = %model, fallback2 = %fb2.model, error = %e, "primary failed, trying fallback2");
+                let text = call_model(fb2.model, fb2.base_url, fb2.api_key, messages).await?;
+                return Ok((text, fb2.model.to_owned()));
+            }
+            Err(e)
         }
     }
 }
 
 pub(crate) fn is_gemini_model(model: &str) -> bool {
     model.starts_with("gemini-")
+}
+
+fn is_reasoning_model(model: &str) -> bool {
+    model.starts_with("gpt-5") || model.starts_with("o3") || model.starts_with("o4")
 }
 
 /// Convierte mensajes formato OpenAI → formato nativo Gemini.
@@ -223,6 +260,21 @@ pub(crate) fn to_gemini_contents(messages: &[Value]) -> (String, Vec<Value>) {
     (system_parts.join("\n\n"), contents)
 }
 
+/// Converts "system" messages to "developer" role for reasoning models,
+/// which don't support the "system" role.
+fn to_reasoning_messages(messages: &[Value]) -> Vec<Value> {
+    messages.iter().map(|msg| {
+        if msg["role"].as_str() == Some("system") {
+            serde_json::json!({
+                "role": "developer",
+                "content": msg["content"]
+            })
+        } else {
+            msg.clone()
+        }
+    }).collect()
+}
+
 pub(crate) async fn call_model(
     model: &str,
     base_url: &str,
@@ -233,17 +285,27 @@ pub(crate) async fn call_model(
         return call_gemini_native(model, api_key, messages).await;
     }
 
-    let payload = serde_json::json!({
-        "model": model,
-        "messages": messages,
-        "max_tokens": 400,
-        "temperature": 0.1,
-    });
+    let payload = if is_reasoning_model(model) {
+        serde_json::json!({
+            "model": model,
+            "messages": to_reasoning_messages(messages),
+            "max_completion_tokens": 2000,
+            "reasoning_effort": "low",
+        })
+    } else {
+        serde_json::json!({
+            "model": model,
+            "messages": messages,
+            "max_tokens": 400,
+            "temperature": 0.1,
+        })
+    };
 
+    let timeout_secs = if is_reasoning_model(model) { 8 } else { 5 };
     let url = format!("{}/chat/completions", base_url);
     let t0 = Instant::now();
     let response = Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| AppError::Discord(e.to_string()))?
         .post(&url)
