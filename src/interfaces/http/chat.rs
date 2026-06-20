@@ -35,6 +35,7 @@ fn lang_label(code: &str) -> &str {
     match code {
         "es" => "Spanish",
         "ja" => "Japanese",
+        "ru" => "Russian",
         "en" => "English",
         "pt" => "Portuguese",
         "fr" => "French",

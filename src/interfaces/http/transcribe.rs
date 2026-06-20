@@ -14,7 +14,7 @@ use crate::{
     app::AppState,
     core::{
         errors::AppError,
-        translation::{push_history, update_speaker, prompt::SLANG_CONTEXT},
+        translation::{push_history, update_speaker},
     },
     interfaces::http::ai::AppErrorResponse,
 };
@@ -231,6 +231,30 @@ async fn post_voice_message(
 
 // ── Gemini calls ──────────────────────────────────────────────────────────────
 
+fn lang_full_name(code: &str) -> &str {
+    match code {
+        "es" => "Venezuelan Spanish",
+        "ja" => "Japanese",
+        "ru" => "Russian",
+        "en" => "English",
+        "pt" => "Portuguese",
+        "fr" => "French",
+        "de" => "German",
+        "zh" => "Chinese",
+        "ko" => "Korean",
+        _ => code,
+    }
+}
+
+fn slang_context(lang_a: &str, lang_b: &str) -> &'static str {
+    let pair = (lang_a.min(lang_b), lang_a.max(lang_b));
+    match pair {
+        ("es", "ja") => "Venezuelan Spanish slang and Kansai Japanese dialect are common in this channel. Translate slang to natural equivalents, not literally.",
+        ("es", "ru") => "Venezuelan Spanish slang and Russian colloquialisms are common in this channel. Translate slang to natural equivalents, not literally.",
+        _ => "Translate slang and colloquialisms to natural equivalents, not literally.",
+    }
+}
+
 async fn call_gemini_transcribe(
     api_key: &str,
     model: &str,
@@ -239,15 +263,19 @@ async fn call_gemini_transcribe(
     lang_a: &str,
     lang_b: &str,
 ) -> Result<GeminiTranscribeResponse, AppError> {
+    let name_a = lang_full_name(lang_a);
+    let name_b = lang_full_name(lang_b);
+    let slang = slang_context(lang_a, lang_b);
+
     let prompt = format!(
-        "You are processing a Discord voice message between Venezuelan Spanish and Japanese speakers.\n\
+        "You are processing a Discord voice message between {name_a} and {name_b} speakers.\n\
          \n\
          Tasks:\n\
          1. Transcribe the speech in the audio exactly as spoken.\n\
          2. Detect the language: '{lang_a}' or '{lang_b}'.\n\
          3. Translate to the other language using natural, colloquial tone.\n\
          \n\
-         {SLANG_CONTEXT}\n\
+         {slang}\n\
          \n\
          Respond ONLY with a JSON object, no markdown:\n\
          {{\"transcript\":\"...\",\"source_lang\":\"{lang_a}_or_{lang_b}\",\"target_lang\":\"{lang_a}_or_{lang_b}\",\"translated\":\"...\"}}"
@@ -389,8 +417,9 @@ fn compute_waveform(pcm: &[u8], n: usize) -> Vec<u8> {
 
 fn tts_voice_for_lang(lang: &str) -> &'static str {
     match lang {
-        "ja" => "Gacrux",   // Mature
-        _ => "Algenib",     // Gravelly
+        "ja" => "Gacrux",
+        "ru" => "Charon",
+        _ => "Algenib",
     }
 }
 

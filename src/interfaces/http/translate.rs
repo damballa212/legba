@@ -322,53 +322,56 @@ pub(crate) async fn call_gemini_native(
         .ok_or_else(|| AppError::Discord("Empty Gemini response".to_owned()))
 }
 
+fn is_japanese_char(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF)
+}
+
+fn is_cyrillic_char(c: char) -> bool {
+    matches!(c as u32, 0x0400..=0x04FF)
+}
+
 /// Returns true only when the message contains enough unambiguous characters
 /// to reliably identify the sender's language. Short messages, emoji-only,
 /// or heavily mixed content return false so we don't corrupt the speaker table.
 fn is_unambiguous_lang(text: &str) -> bool {
-    let japanese = text
-        .chars()
-        .filter(|&c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF))
-        .count();
-    let latin = text
-        .chars()
-        .filter(|&c| c.is_ascii_alphabetic())
-        .count();
+    let japanese: usize = text.chars().filter(|&c| is_japanese_char(c)).count();
+    let cyrillic: usize = text.chars().filter(|&c| is_cyrillic_char(c)).count();
+    let latin: usize = text.chars().filter(|&c| c.is_ascii_alphabetic()).count();
 
-    let total = japanese + latin;
+    let total = japanese + cyrillic + latin;
     if total < 4 {
-        return false; // Too short to be reliable
+        return false;
     }
 
-    // Clear Japanese: has Japanese chars, almost no Latin
-    if japanese >= 2 && latin <= 2 {
+    if japanese >= 2 && latin <= 2 && cyrillic == 0 {
         return true;
     }
-    // Clear Latin/Spanish: enough ASCII letters, no Japanese
-    if latin >= 4 && japanese == 0 {
+    if cyrillic >= 3 && latin <= 2 && japanese == 0 {
+        return true;
+    }
+    if latin >= 4 && japanese == 0 && cyrillic == 0 {
         return true;
     }
 
-    false // Mixed or ambiguous
+    false
 }
 
 /// Detect source/target languages from input and output texts.
 fn detect_langs(input: &str, output: &str, lang_a: &str, lang_b: &str) -> (String, String) {
-    let output_is_japanese = output
-        .chars()
-        .any(|c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF));
+    let output_has_japanese = output.chars().any(|c| is_japanese_char(c));
+    let output_has_cyrillic = output.chars().any(|c| is_cyrillic_char(c));
+    let input_has_japanese = input.chars().any(|c| is_japanese_char(c));
+    let input_has_cyrillic = input.chars().any(|c| is_cyrillic_char(c));
 
-    let input_is_japanese = input
-        .chars()
-        .any(|c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF));
-
-    // If output is Japanese, source was Spanish (and vice versa)
-    let (src, tgt) = if output_is_japanese {
+    let (src, tgt) = if output_has_japanese {
         ("es", "ja")
-    } else if input_is_japanese {
+    } else if output_has_cyrillic {
+        ("es", "ru")
+    } else if input_has_japanese {
         ("ja", "es")
+    } else if input_has_cyrillic {
+        ("ru", "es")
     } else {
-        // Both ASCII — use lang_a as source, lang_b as target
         (lang_a.as_ref(), lang_b.as_ref())
     };
 
