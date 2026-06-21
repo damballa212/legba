@@ -85,12 +85,30 @@ pub async fn transcribe_live(
         .decode(&body.audio_b64)
         .map_err(|e| AppError::Validation(format!("Invalid base64 audio: {e}")))?;
 
-    // 2. Transcribe with Whisper
+    // 2. Look up speaker info for language hint
+    let extra_langs: Vec<String> = Vec::new();
+
+    let (history, speakers) = if let Some(pool) = state.db.as_ref() {
+        let h = get_history(pool, &channel_id).await.unwrap_or_default();
+        let s = get_speakers(pool, &channel_id).await.unwrap_or_default();
+        (h, s)
+    } else {
+        (vec![], vec![])
+    };
+
+    let lang_hint = body
+        .user_id
+        .as_deref()
+        .and_then(|uid| speakers.iter().find(|s| s.user_id == uid))
+        .map(|s| s.lang.as_str());
+
+    // 3. Transcribe with Whisper
     let transcript = call_whisper(
         &api_key,
         &state.config.translation_base_url,
         &audio_bytes,
         &body.mime_type,
+        lang_hint,
     )
     .await
     .map_err(AppErrorResponse)?;
@@ -101,18 +119,9 @@ pub async fn transcribe_live(
         )));
     }
 
-    info!(transcript = %transcript, "live whisper transcription done");
+    info!(transcript = %transcript, lang_hint = ?lang_hint, "live whisper transcription done");
 
-    // 3. Translate using existing pipeline
-    let extra_langs: Vec<String> = Vec::new();
-
-    let (history, speakers) = if let Some(pool) = state.db.as_ref() {
-        let h = get_history(pool, &channel_id).await.unwrap_or_default();
-        let s = get_speakers(pool, &channel_id).await.unwrap_or_default();
-        (h, s)
-    } else {
-        (vec![], vec![])
-    };
+    // 4. Translate using existing pipeline
 
     let messages = build_messages(
         &transcript,

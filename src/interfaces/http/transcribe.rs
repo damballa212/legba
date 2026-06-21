@@ -91,12 +91,28 @@ pub async fn transcribe(
 
     info!(bytes = audio_bytes.len(), mime = %body.mime_type, "transcribing audio");
 
-    // 2. Transcribe with Whisper
+    // 2. Look up speaker info BEFORE Whisper so we can pass a language hint
+    let (history, speakers) = if let Some(pool) = state.db.as_ref() {
+        let h = get_history(pool, &channel_id).await.unwrap_or_default();
+        let s = get_speakers(pool, &channel_id).await.unwrap_or_default();
+        (h, s)
+    } else {
+        (vec![], vec![])
+    };
+
+    let lang_hint = body
+        .user_id
+        .as_deref()
+        .and_then(|uid| speakers.iter().find(|s| s.user_id == uid))
+        .map(|s| s.lang.as_str());
+
+    // 3. Transcribe with Whisper
     let transcript = call_whisper(
         &api_key,
         &state.config.translation_base_url,
         &audio_bytes,
         &body.mime_type,
+        lang_hint,
     )
     .await
     .map_err(AppErrorResponse)?;
@@ -107,16 +123,9 @@ pub async fn transcribe(
         )));
     }
 
-    info!(transcript = %transcript, "whisper transcription complete");
+    info!(transcript = %transcript, lang_hint = ?lang_hint, "whisper transcription complete");
 
-    // 3. Translate using existing pipeline
-    let (history, speakers) = if let Some(pool) = state.db.as_ref() {
-        let h = get_history(pool, &channel_id).await.unwrap_or_default();
-        let s = get_speakers(pool, &channel_id).await.unwrap_or_default();
-        (h, s)
-    } else {
-        (vec![], vec![])
-    };
+    // 4. Translate using existing pipeline
 
     let messages = build_messages(
         &transcript,
@@ -182,7 +191,7 @@ pub async fn transcribe(
         "transcription+translation complete — spawning TTS task"
     );
 
-    // 4. Background: TTS + post to Discord
+    // 5. Background: TTS + post to Discord
     let bot_token = state.config.discord_bot_token.expose_secret().to_owned();
     let tts_api_key = api_key.clone();
     let tts_base_url = state.config.translation_base_url.clone();
@@ -208,7 +217,7 @@ pub async fn transcribe(
         }
     });
 
-    // 5. Persist history
+    // 6. Persist history
     if let Some(pool) = state.db.as_ref() {
         let pool = pool.clone();
         let transcript_clone = transcript.clone();
@@ -252,11 +261,15 @@ pub async fn transcribe(
 
 // ── Whisper transcription ────────────────────────────────────────────────────
 
+/// Transcribes audio using OpenAI Whisper.
+/// `lang_hint` is an ISO-639-1 code (e.g. "es", "ja") that constrains
+/// Whisper's language detection — prevents hallucinations on short clips.
 pub(crate) async fn call_whisper(
     api_key: &str,
     base_url: &str,
     audio: &[u8],
     mime_type: &str,
+    lang_hint: Option<&str>,
 ) -> Result<String, AppError> {
     let ext = match mime_type {
         "audio/ogg" => "ogg",
@@ -273,10 +286,14 @@ pub(crate) async fn call_whisper(
         .mime_str(mime_type)
         .map_err(|e| AppError::Discord(format!("MIME error: {e}")))?;
 
-    let form = reqwest::multipart::Form::new()
+    let mut form = reqwest::multipart::Form::new()
         .text("model", "whisper-1")
         .text("response_format", "text")
         .part("file", part);
+
+    if let Some(lang) = lang_hint {
+        form = form.text("language", lang.to_owned());
+    }
 
     let url = format!("{}/audio/transcriptions", base_url.trim_end_matches('/'));
 
