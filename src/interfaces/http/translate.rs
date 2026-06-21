@@ -188,7 +188,7 @@ pub async fn translate(
 }
 
 /// Parse LLM response as JSON {translated, source_lang}. Fall back to raw text + character detection.
-fn parse_translation_response(
+pub(crate) fn parse_translation_response(
     raw: &str,
     input: &str,
     lang_a: &str,

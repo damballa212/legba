@@ -3,10 +3,9 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tracing::{info, instrument, warn};
 
@@ -14,12 +13,14 @@ use crate::{
     app::AppState,
     core::{
         errors::AppError,
-        translation::{push_history, update_speaker},
+        translation::{
+            get_history, get_speakers, push_history, update_speaker,
+            prompt::build_messages,
+        },
     },
-    interfaces::http::ai::AppErrorResponse,
+    interfaces::http::{ai::AppErrorResponse, translate},
 };
 
-const TTS_MODEL: &str = "gemini-3.1-flash-tts-preview";
 const WAVEFORM_SAMPLES: usize = 256;
 
 #[derive(Debug, Deserialize)]
@@ -36,7 +37,6 @@ pub struct TranscribeRequest {
     pub extra_langs: Vec<String>,
 }
 
-/// Lean response — only text. Audio is posted to Discord asynchronously.
 #[derive(Debug, Serialize)]
 pub struct TranscribeResponse {
     pub transcript: String,
@@ -47,8 +47,8 @@ pub struct TranscribeResponse {
 
 /// POST /guilds/{guild_id}/transcribe
 ///
-/// Fast path: downloads audio, transcribes+translates, returns text immediately.
-/// TTS + OGG conversion + Discord voice message post happen in a background task.
+/// Downloads audio, transcribes with Whisper, translates with existing pipeline.
+/// TTS + Discord voice message post happen in a background task.
 #[instrument(skip(state), name = "http.transcribe")]
 pub async fn transcribe(
     State(state): State<AppState>,
@@ -61,19 +61,21 @@ pub async fn transcribe(
         )));
     }
 
-    let gemini_key = state
+    let api_key = state
         .config
         .translation_api_key
         .as_ref()
-        .ok_or_else(|| AppError::Config("TRANSLATION_API_KEY not configured".to_owned()))?
+        .or(state.config.openai_api_key.as_ref())
+        .ok_or_else(|| AppError::Config("No API key configured for transcription".to_owned()))?
         .expose_secret()
         .to_owned();
 
     let lang_a = body.lang_a.to_lowercase();
     let lang_b = body.lang_b.to_lowercase();
+    let extra_langs: Vec<String> = body.extra_langs.iter().map(|l| l.to_lowercase()).collect();
     let channel_id = body.channel_id.clone().unwrap_or_else(|| "unknown".to_owned());
 
-    // Download audio from Discord CDN
+    // 1. Download audio from Discord CDN
     let audio_bytes = Client::new()
         .get(&body.audio_url)
         .send()
@@ -89,37 +91,110 @@ pub async fn transcribe(
 
     info!(bytes = audio_bytes.len(), mime = %body.mime_type, "transcribing audio");
 
-    // Transcribe + translate (single Gemini multimodal call)
-    let extra_langs: Vec<String> = body.extra_langs.iter().map(|l| l.to_lowercase()).collect();
-    let tx = call_gemini_transcribe(
-        &gemini_key,
-        &state.config.translation_model,
-        &BASE64.encode(&audio_bytes),
+    // 2. Transcribe with Whisper
+    let transcript = call_whisper(
+        &api_key,
+        &state.config.translation_base_url,
+        &audio_bytes,
         &body.mime_type,
-        &lang_a,
-        &lang_b,
-        &extra_langs,
     )
     .await
     .map_err(AppErrorResponse)?;
 
-    info!(
-        transcript = %tx.transcript,
-        source = %tx.source_lang,
-        target = %tx.target_lang,
-        "transcription complete — spawning TTS task"
+    if transcript.is_empty() {
+        return Err(AppErrorResponse(AppError::Discord(
+            "Whisper returned empty transcription".to_owned(),
+        )));
+    }
+
+    info!(transcript = %transcript, "whisper transcription complete");
+
+    // 3. Translate using existing pipeline
+    let (history, speakers) = if let Some(pool) = state.db.as_ref() {
+        let h = get_history(pool, &channel_id).await.unwrap_or_default();
+        let s = get_speakers(pool, &channel_id).await.unwrap_or_default();
+        (h, s)
+    } else {
+        (vec![], vec![])
+    };
+
+    let messages = build_messages(
+        &transcript,
+        &lang_a,
+        &lang_b,
+        &extra_langs,
+        &history,
+        &speakers,
+        body.user_id.as_deref(),
+        body.username.as_deref(),
     );
 
-    // Spawn TTS + post-to-Discord as background task (non-blocking)
+    let fallback_api_key = state
+        .config
+        .translation_fallback_api_key
+        .as_ref()
+        .or(state.config.openai_api_key.as_ref())
+        .map(|k| k.expose_secret().to_owned())
+        .unwrap_or_else(|| api_key.clone());
+
+    let fallback2_api_key = state
+        .config
+        .translation_fallback2_api_key
+        .as_ref()
+        .or(state.config.openai_api_key.as_ref())
+        .map(|k| k.expose_secret().to_owned())
+        .unwrap_or_else(|| api_key.clone());
+
+    let fallback2 = state.config.translation_fallback2_model.as_deref().map(|m| {
+        translate::ModelSlot {
+            model: m,
+            base_url: &state.config.translation_fallback2_base_url,
+            api_key: &fallback2_api_key,
+        }
+    });
+
+    let (translated_raw, model_used) = translate::call_with_fallback(
+        &state.config.translation_model,
+        state.config.translation_fallback_model.as_deref(),
+        &state.config.translation_base_url,
+        &api_key,
+        &state.config.translation_fallback_base_url,
+        &fallback_api_key,
+        fallback2.as_ref(),
+        &messages,
+    )
+    .await
+    .map_err(AppErrorResponse)?;
+
+    let (translated, source_lang, target_lang) =
+        translate::parse_translation_response(&translated_raw, &transcript, &lang_a, &lang_b);
+
+    if translated.is_empty() {
+        return Err(AppErrorResponse(AppError::Discord(
+            "Translation returned empty response".to_owned(),
+        )));
+    }
+
+    info!(
+        source = %source_lang,
+        target = %target_lang,
+        model = %model_used,
+        "transcription+translation complete — spawning TTS task"
+    );
+
+    // 4. Background: TTS + post to Discord
     let bot_token = state.config.discord_bot_token.expose_secret().to_owned();
-    let translated_for_tts = tx.translated.clone();
-    let target_lang_for_tts = tx.target_lang.clone();
+    let tts_api_key = api_key.clone();
+    let tts_base_url = state.config.translation_base_url.clone();
+    let translated_for_tts = translated.clone();
+    let target_lang_for_tts = target_lang.clone();
     let channel_id_for_tts = channel_id.clone();
     let message_id_for_tts = body.message_id.clone();
 
     tokio::spawn(async move {
         match tts_and_post(
-            &gemini_key,
+            &tts_api_key,
+            &tts_base_url,
             &bot_token,
             &translated_for_tts,
             &target_lang_for_tts,
@@ -133,54 +208,160 @@ pub async fn transcribe(
         }
     });
 
+    // 5. Persist history
     if let Some(pool) = state.db.as_ref() {
         let pool = pool.clone();
-        let transcript = tx.transcript.clone();
-        let translated = tx.translated.clone();
-        let source_lang = tx.source_lang.clone();
+        let transcript_clone = transcript.clone();
+        let translated_clone = translated.clone();
+        let source_lang_clone = source_lang.clone();
         let sender_user_id = body.user_id.clone();
         let sender_display_name = body.username.clone().unwrap_or_default();
 
         tokio::spawn(async move {
-            if let Err(e) = push_history(&pool, &channel_id, &transcript, &translated).await {
+            if let Err(e) =
+                push_history(&pool, &channel_id, &transcript_clone, &translated_clone).await
+            {
                 warn!(error = %e, "failed to save transcription history");
             }
             if let Some(uid) = sender_user_id {
-                if let Err(e) = update_speaker(&pool, &channel_id, &uid, &sender_display_name, &source_lang).await {
+                if let Err(e) = update_speaker(
+                    &pool,
+                    &channel_id,
+                    &uid,
+                    &sender_display_name,
+                    &source_lang_clone,
+                )
+                .await
+                {
                     warn!(error = %e, "failed to update speaker from audio");
                 }
             }
         });
     }
 
-    // Return text immediately — Python cog sends the embed without waiting for audio
     Ok((
         StatusCode::OK,
         Json(TranscribeResponse {
-            transcript: tx.transcript,
-            translated: tx.translated,
-            source_lang: tx.source_lang,
-            target_lang: tx.target_lang,
+            transcript,
+            translated,
+            source_lang,
+            target_lang,
         }),
     ))
 }
 
-// ── Background TTS pipeline ───────────────────────────────────────────────────
+// ── Whisper transcription ────────────────────────────────────────────────────
+
+pub(crate) async fn call_whisper(
+    api_key: &str,
+    base_url: &str,
+    audio: &[u8],
+    mime_type: &str,
+) -> Result<String, AppError> {
+    let ext = match mime_type {
+        "audio/ogg" => "ogg",
+        "audio/webm" => "webm",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/mp3" | "audio/mpeg" => "mp3",
+        "audio/flac" => "flac",
+        "audio/mp4" | "audio/m4a" => "m4a",
+        _ => "ogg",
+    };
+
+    let part = reqwest::multipart::Part::bytes(audio.to_vec())
+        .file_name(format!("audio.{ext}"))
+        .mime_str(mime_type)
+        .map_err(|e| AppError::Discord(format!("MIME error: {e}")))?;
+
+    let form = reqwest::multipart::Form::new()
+        .text("model", "whisper-1")
+        .text("response_format", "text")
+        .part("file", part);
+
+    let url = format!("{}/audio/transcriptions", base_url.trim_end_matches('/'));
+
+    let resp = Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| AppError::Discord(e.to_string()))?
+        .post(&url)
+        .bearer_auth(api_key)
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| AppError::Discord(format!("Whisper request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(AppError::Discord(format!("Whisper API {status}: {body}")));
+    }
+
+    Ok(resp.text().await?.trim().to_owned())
+}
+
+// ── Background TTS pipeline ─────────────────────────────────────────────────
 
 async fn tts_and_post(
-    gemini_key: &str,
+    api_key: &str,
+    base_url: &str,
     bot_token: &str,
     text: &str,
     target_lang: &str,
     channel_id: &str,
     reply_to_message_id: Option<&str>,
 ) -> Result<(), AppError> {
-    let pcm = call_gemini_tts(gemini_key, text, target_lang).await?;
+    let pcm = call_openai_tts(api_key, base_url, text, target_lang).await?;
     let (ogg, waveform, duration) = pcm_to_ogg_opus(&pcm, 24_000).await?;
     post_voice_message(bot_token, channel_id, reply_to_message_id, ogg, waveform, duration).await
 }
 
-/// Posts a native Discord voice message (IS_VOICE_MESSAGE flag) to a channel.
+/// Calls OpenAI TTS API and returns raw PCM (24 kHz, 16-bit, mono, LE).
+async fn call_openai_tts(
+    api_key: &str,
+    base_url: &str,
+    text: &str,
+    target_lang: &str,
+) -> Result<Vec<u8>, AppError> {
+    let payload = json!({
+        "model": "tts-1",
+        "input": text,
+        "voice": tts_voice_for_lang(target_lang),
+        "response_format": "pcm",
+    });
+
+    let url = format!("{}/audio/speech", base_url.trim_end_matches('/'));
+
+    let resp = Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| AppError::Discord(e.to_string()))?
+        .post(&url)
+        .bearer_auth(api_key)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| AppError::Discord(format!("OpenAI TTS request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(AppError::Discord(format!("OpenAI TTS {status}: {body}")));
+    }
+
+    Ok(resp.bytes().await?.to_vec())
+}
+
+fn tts_voice_for_lang(lang: &str) -> &'static str {
+    match lang {
+        "ja" => "nova",
+        "ru" | "ky" => "onyx",
+        _ => "alloy",
+    }
+}
+
+// ── Discord voice message posting ───────────────────────────────────────────
+
 async fn post_voice_message(
     bot_token: &str,
     channel_id: &str,
@@ -189,6 +370,8 @@ async fn post_voice_message(
     waveform: Vec<u8>,
     duration: f32,
 ) -> Result<(), AppError> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+
     let mut payload = json!({
         "flags": 8192,
         "attachments": [{
@@ -199,7 +382,6 @@ async fn post_voice_message(
         }]
     });
 
-    // Reply to the original voice message so the audio stays anchored even if it arrives late
     if let Some(msg_id) = reply_to_message_id {
         payload["message_reference"] = json!({
             "message_id": msg_id,
@@ -218,7 +400,9 @@ async fn post_voice_message(
         .part("files[0]", part);
 
     let resp = Client::new()
-        .post(format!("https://discord.com/api/v10/channels/{channel_id}/messages"))
+        .post(format!(
+            "https://discord.com/api/v10/channels/{channel_id}/messages"
+        ))
         .header("Authorization", format!("Bot {bot_token}"))
         .multipart(form)
         .send()
@@ -227,172 +411,28 @@ async fn post_voice_message(
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Err(AppError::Discord(format!("Discord voice post {status}: {body}")));
+        return Err(AppError::Discord(format!(
+            "Discord voice post {status}: {body}"
+        )));
     }
 
     Ok(())
 }
 
-// ── Gemini calls ──────────────────────────────────────────────────────────────
-
-fn lang_full_name(code: &str) -> &str {
-    match code {
-        "es" => "Venezuelan Spanish",
-        "ja" => "Japanese",
-        "ru" => "Russian",
-        "en" => "English",
-        "pt" => "Portuguese",
-        "fr" => "French",
-        "de" => "German",
-        "zh" => "Chinese",
-        "ko" => "Korean",
-        _ => code,
-    }
-}
-
-fn slang_context(lang_a: &str, lang_b: &str) -> &'static str {
-    let pair = (lang_a.min(lang_b), lang_a.max(lang_b));
-    match pair {
-        ("es", "ja") => "Venezuelan Spanish slang and Kansai Japanese dialect are common in this channel. Translate slang to natural equivalents, not literally.",
-        ("es", "ru") => "Venezuelan Spanish slang and Russian colloquialisms are common in this channel. Translate slang to natural equivalents, not literally.",
-        _ => "Translate slang and colloquialisms to natural equivalents, not literally.",
-    }
-}
-
-async fn call_gemini_transcribe(
-    api_key: &str,
-    model: &str,
-    audio_b64: &str,
-    mime_type: &str,
-    lang_a: &str,
-    lang_b: &str,
-    extra_langs: &[String],
-) -> Result<GeminiTranscribeResponse, AppError> {
-    let name_a = lang_full_name(lang_a);
-    let name_b = lang_full_name(lang_b);
-    let slang = slang_context(lang_a, lang_b);
-
-    let mut lang_list = format!("'{lang_a}' ({name_a}) or '{lang_b}' ({name_b})");
-    for extra in extra_langs {
-        let extra_name = lang_full_name(extra);
-        lang_list.push_str(&format!(" or '{extra}' ({extra_name})"));
-    }
-
-    let mut direction = format!(
-        "If {name_a} → translate to {name_b}. If {name_b} → translate to {name_a}."
-    );
-    for extra in extra_langs {
-        let extra_name = lang_full_name(extra);
-        direction.push_str(&format!(" If {extra_name} → translate to {name_a}."));
-    }
-
-    let mut valid_codes = format!("\"{lang_a}\" or \"{lang_b}\"");
-    for extra in extra_langs {
-        valid_codes.push_str(&format!(" or \"{extra}\""));
-    }
-
-    let prompt = format!(
-        "You are processing a Discord voice message in a language exchange channel.\n\
-         \n\
-         Tasks:\n\
-         1. Transcribe the speech in the audio exactly as spoken.\n\
-         2. Detect the language: {lang_list}.\n\
-         3. Translate to the other language using natural, colloquial tone. {direction}\n\
-         \n\
-         {slang}\n\
-         \n\
-         Respond ONLY with a JSON object, no markdown:\n\
-         {{\"transcript\":\"...\",\"source_lang\":{valid_codes},\"target_lang\":{valid_codes},\"translated\":\"...\"}}"
-    );
-
-    let payload = json!({
-        "contents": [{
-            "parts": [
-                {"text": prompt},
-                {"inlineData": {"mimeType": mime_type, "data": audio_b64}}
-            ]
-        }],
-        "generationConfig": {
-            "temperature": 0.1,
-            "maxOutputTokens": 500,
-            "responseMimeType": "application/json"
-        }
-    });
-
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        model, api_key
-    );
-
-    let resp = Client::new().post(&url).json(&payload).send().await?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(AppError::Discord(format!("Gemini transcribe {status}: {body}")));
-    }
-
-    let raw: Value = resp.json().await?;
-    let content = raw["candidates"][0]["content"]["parts"][0]["text"]
-        .as_str()
-        .ok_or_else(|| AppError::Discord("Empty Gemini transcribe response".to_owned()))?;
-
-    serde_json::from_str(content.trim())
-        .map_err(|e| AppError::Discord(format!("Parse error: {e}\nRaw: {content}")))
-}
-
-/// Returns raw PCM bytes (24 kHz, 16-bit, mono, little-endian).
-async fn call_gemini_tts(api_key: &str, text: &str, target_lang: &str) -> Result<Vec<u8>, AppError> {
-    let payload = json!({
-        "contents": [{"parts": [{"text": text}]}],
-        "generationConfig": {
-            "responseModalities": ["AUDIO"],
-            "speechConfig": {
-                "voiceConfig": {
-                    "prebuiltVoiceConfig": {"voiceName": tts_voice_for_lang(target_lang)}
-                }
-            }
-        }
-    });
-
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        TTS_MODEL, api_key
-    );
-
-    let resp = Client::new().post(&url).json(&payload).send().await?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(AppError::Discord(format!("Gemini TTS {status}: {body}")));
-    }
-
-    let raw: Value = resp.json().await?;
-    let pcm_b64 = raw["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
-        .as_str()
-        .ok_or_else(|| AppError::Discord("Empty TTS response".to_owned()))?;
-
-    BASE64.decode(pcm_b64)
-        .map_err(|e| AppError::Discord(format!("TTS decode error: {e}")))
-}
-
-// ── Audio processing ──────────────────────────────────────────────────────────
+// ── Audio processing ────────────────────────────────────────────────────────
 
 /// Converts raw PCM → OGG/Opus via ffmpeg.
 /// Returns (ogg_bytes, waveform_256_bytes, duration_secs).
-async fn pcm_to_ogg_opus(pcm: &[u8], sample_rate: u32) -> Result<(Vec<u8>, Vec<u8>, f32), AppError> {
+async fn pcm_to_ogg_opus(
+    pcm: &[u8],
+    sample_rate: u32,
+) -> Result<(Vec<u8>, Vec<u8>, f32), AppError> {
     let mut child = tokio::process::Command::new("ffmpeg")
         .args([
-            "-f", "s16le",
-            "-ar", &sample_rate.to_string(),
-            "-ac", "1",
-            "-i", "pipe:0",
-            "-c:a", "libopus",
-            "-b:a", "64k",
-            "-vbr", "on",
-            "-f", "ogg",
-            "pipe:1",
+            "-f", "s16le", "-ar",
+            &sample_rate.to_string(),
+            "-ac", "1", "-i", "pipe:0", "-c:a", "libopus", "-b:a", "64k", "-vbr", "on", "-f",
+            "ogg", "pipe:1",
         ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -401,11 +441,15 @@ async fn pcm_to_ogg_opus(pcm: &[u8], sample_rate: u32) -> Result<(Vec<u8>, Vec<u
         .map_err(|e| AppError::Discord(format!("ffmpeg spawn failed: {e}")))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(pcm).await
+        stdin
+            .write_all(pcm)
+            .await
             .map_err(|e| AppError::Discord(format!("ffmpeg stdin error: {e}")))?;
     }
 
-    let out = child.wait_with_output().await
+    let out = child
+        .wait_with_output()
+        .await
         .map_err(|e| AppError::Discord(format!("ffmpeg wait error: {e}")))?;
 
     if !out.status.success() {
@@ -418,7 +462,6 @@ async fn pcm_to_ogg_opus(pcm: &[u8], sample_rate: u32) -> Result<(Vec<u8>, Vec<u
     Ok((out.stdout, waveform, duration))
 }
 
-/// Downsamples PCM amplitude to `n` bytes (0–255) for Discord's waveform field.
 fn compute_waveform(pcm: &[u8], n: usize) -> Vec<u8> {
     let total = pcm.len() / 2;
     if total == 0 {
@@ -437,20 +480,4 @@ fn compute_waveform(pcm: &[u8], n: usize) -> Vec<u8> {
             (peak as f32 / i16::MAX as f32 * 255.0) as u8
         })
         .collect()
-}
-
-fn tts_voice_for_lang(lang: &str) -> &'static str {
-    match lang {
-        "ja" => "Gacrux",
-        "ru" | "ky" => "Charon",
-        _ => "Algenib",
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct GeminiTranscribeResponse {
-    transcript: String,
-    source_lang: String,
-    target_lang: String,
-    translated: String,
 }
