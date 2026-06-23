@@ -1,0 +1,98 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TelegramUpdate {
+    pub update_id: i64,
+    pub message: Option<TelegramMessage>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TelegramMessage {
+    pub message_id: i64,
+    pub from: Option<TelegramUser>,
+    pub chat: TelegramChat,
+    pub text: Option<String>,
+    pub voice: Option<TelegramVoice>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TelegramUser {
+    pub id: i64,
+    pub is_bot: bool,
+    pub first_name: String,
+    pub username: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TelegramChat {
+    pub id: i64,
+    #[serde(rename = "type")]
+    pub chat_type: String,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TelegramVoice {
+    pub file_id: String,
+    pub file_unique_id: Option<String>,
+    pub duration: Option<i64>,
+    pub mime_type: Option<String>,
+    pub file_size: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboundTelegramContent {
+    Text(String),
+    Voice {
+        file_id: String,
+        mime_type: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundTelegramMessage {
+    pub chat_id: i64,
+    pub message_id: i64,
+    pub user_id: i64,
+    pub display_name: String,
+    pub content: InboundTelegramContent,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TelegramApiResponse<T> {
+    pub ok: bool,
+    pub result: Option<T>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TelegramFile {
+    pub file_id: String,
+    pub file_unique_id: Option<String>,
+    pub file_size: Option<i64>,
+    pub file_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TelegramReplyParameters {
+    pub message_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TelegramSendMessageRequest {
+    pub chat_id: i64,
+    pub text: String,
+    pub disable_notification: bool,
+    pub reply_parameters: TelegramReplyParameters,
+}
+
+impl TelegramSendMessageRequest {
+    pub fn translation_reply(chat_id: i64, message_id: i64, text: impl Into<String>) -> Self {
+        Self {
+            chat_id,
+            text: text.into(),
+            disable_notification: true,
+            reply_parameters: TelegramReplyParameters { message_id },
+        }
+    }
+}

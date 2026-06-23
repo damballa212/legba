@@ -1,0 +1,99 @@
+use discord_ai_admin::core::telegram::{
+    InboundTelegramContent, TelegramSendMessageRequest, TelegramUpdate, extract_inbound_message,
+    format_compact_translation, is_chat_allowed, parse_allowed_chat_ids, verify_webhook_secret,
+};
+
+#[test]
+fn telegram_text_update_extracts_group_message() {
+    let update: TelegramUpdate = serde_json::from_value(serde_json::json!({
+        "update_id": 1000,
+        "message": {
+            "message_id": 77,
+            "from": {
+                "id": 10,
+                "is_bot": false,
+                "first_name": "Marlon",
+                "username": "marlon"
+            },
+            "chat": {
+                "id": -1001234567890i64,
+                "type": "supergroup",
+                "title": "Privado"
+            },
+            "date": 1760000000,
+            "text": "mañana puedes?"
+        }
+    }))
+    .expect("fixture must deserialize");
+
+    let inbound = extract_inbound_message(&update).expect("text message should be extracted");
+
+    assert_eq!(inbound.chat_id, -1001234567890);
+    assert_eq!(inbound.message_id, 77);
+    assert_eq!(inbound.user_id, 10);
+    assert_eq!(inbound.display_name, "marlon");
+    assert_eq!(
+        inbound.content,
+        InboundTelegramContent::Text("mañana puedes?".to_owned())
+    );
+}
+
+#[test]
+fn telegram_extract_ignores_bot_authored_messages() {
+    let update: TelegramUpdate = serde_json::from_value(serde_json::json!({
+        "update_id": 1001,
+        "message": {
+            "message_id": 78,
+            "from": { "id": 11, "is_bot": true, "first_name": "TranslatorBot" },
+            "chat": { "id": -1001234567890i64, "type": "supergroup" },
+            "date": 1760000001,
+            "text": "loop"
+        }
+    }))
+    .expect("fixture must deserialize");
+
+    assert!(extract_inbound_message(&update).is_none());
+}
+
+#[test]
+fn compact_translation_format_uses_target_language_flag_only() {
+    assert_eq!(
+        format_compact_translation("ru", "ты завтра можешь?"),
+        "🇷🇺 ты завтра можешь?"
+    );
+    assert_eq!(
+        format_compact_translation("es", "si, despues del trabajo"),
+        "🇪🇸 si, despues del trabajo"
+    );
+}
+
+#[test]
+fn webhook_secret_requires_exact_match() {
+    assert!(verify_webhook_secret(Some("s3cret"), "s3cret").is_ok());
+    assert!(verify_webhook_secret(Some("wrong"), "s3cret").is_err());
+    assert!(verify_webhook_secret(None, "s3cret").is_err());
+}
+
+#[test]
+fn allowed_chat_ids_parse_and_match_optional_allowlist() {
+    let allowlist = parse_allowed_chat_ids(" -1001234567890,42 ").expect("valid allowlist");
+
+    assert!(is_chat_allowed(-1001234567890, &allowlist));
+    assert!(is_chat_allowed(42, &allowlist));
+    assert!(!is_chat_allowed(99, &allowlist));
+
+    let empty = parse_allowed_chat_ids("").expect("empty allowlist is valid");
+    assert!(is_chat_allowed(99, &empty));
+}
+
+#[test]
+fn send_message_payload_replies_silently_to_original_message() {
+    let payload =
+        TelegramSendMessageRequest::translation_reply(-1001234567890, 77, "🇷🇺 ты завтра можешь?");
+    let value = serde_json::to_value(payload).expect("payload serializes");
+
+    assert_eq!(value["chat_id"], -1001234567890i64);
+    assert_eq!(value["text"], "🇷🇺 ты завтра можешь?");
+    assert_eq!(value["disable_notification"], true);
+    assert_eq!(value["reply_parameters"]["message_id"], 77);
+}

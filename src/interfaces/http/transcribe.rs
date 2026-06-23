@@ -14,8 +14,7 @@ use crate::{
     core::{
         errors::AppError,
         translation::{
-            get_history, get_speakers, push_history, update_speaker,
-            prompt::build_messages,
+            get_history, get_speakers, prompt::build_messages, push_history, update_speaker,
         },
     },
     interfaces::http::{ai::AppErrorResponse, translate},
@@ -73,7 +72,10 @@ pub async fn transcribe(
     let lang_a = body.lang_a.to_lowercase();
     let lang_b = body.lang_b.to_lowercase();
     let extra_langs: Vec<String> = body.extra_langs.iter().map(|l| l.to_lowercase()).collect();
-    let channel_id = body.channel_id.clone().unwrap_or_else(|| "unknown".to_owned());
+    let channel_id = body
+        .channel_id
+        .clone()
+        .unwrap_or_else(|| "unknown".to_owned());
 
     // 1. Download audio from Discord CDN
     let audio_bytes = Client::new()
@@ -154,13 +156,15 @@ pub async fn transcribe(
         .map(|k| k.expose_secret().to_owned())
         .unwrap_or_else(|| api_key.clone());
 
-    let fallback2 = state.config.translation_fallback2_model.as_deref().map(|m| {
-        translate::ModelSlot {
+    let fallback2 = state
+        .config
+        .translation_fallback2_model
+        .as_deref()
+        .map(|m| translate::ModelSlot {
             model: m,
             base_url: &state.config.translation_fallback2_base_url,
             api_key: &fallback2_api_key,
-        }
-    });
+        });
 
     let (translated_raw, model_used) = translate::call_with_fallback(
         &state.config.translation_model,
@@ -328,9 +332,26 @@ async fn tts_and_post(
     channel_id: &str,
     reply_to_message_id: Option<&str>,
 ) -> Result<(), AppError> {
+    let (ogg, waveform, duration) = text_to_ogg_voice(api_key, base_url, text, target_lang).await?;
+    post_voice_message(
+        bot_token,
+        channel_id,
+        reply_to_message_id,
+        ogg,
+        waveform,
+        duration,
+    )
+    .await
+}
+
+pub(crate) async fn text_to_ogg_voice(
+    api_key: &str,
+    base_url: &str,
+    text: &str,
+    target_lang: &str,
+) -> Result<(Vec<u8>, Vec<u8>, f32), AppError> {
     let pcm = call_openai_tts(api_key, base_url, text, target_lang).await?;
-    let (ogg, waveform, duration) = pcm_to_ogg_opus(&pcm, 24_000).await?;
-    post_voice_message(bot_token, channel_id, reply_to_message_id, ogg, waveform, duration).await
+    pcm_to_ogg_opus(&pcm, 24_000).await
 }
 
 /// Calls OpenAI TTS API and returns raw PCM (24 kHz, 16-bit, mono, LE).
@@ -446,10 +467,23 @@ async fn pcm_to_ogg_opus(
 ) -> Result<(Vec<u8>, Vec<u8>, f32), AppError> {
     let mut child = tokio::process::Command::new("ffmpeg")
         .args([
-            "-f", "s16le", "-ar",
+            "-f",
+            "s16le",
+            "-ar",
             &sample_rate.to_string(),
-            "-ac", "1", "-i", "pipe:0", "-c:a", "libopus", "-b:a", "64k", "-vbr", "on", "-f",
-            "ogg", "pipe:1",
+            "-ac",
+            "1",
+            "-i",
+            "pipe:0",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "64k",
+            "-vbr",
+            "on",
+            "-f",
+            "ogg",
+            "pipe:1",
         ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

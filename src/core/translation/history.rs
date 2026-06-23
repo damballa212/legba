@@ -1,5 +1,5 @@
-use sqlx::PgPool;
 use crate::core::errors::AppResult;
+use sqlx::{PgPool, Row};
 
 const MAX_PAIRS: i64 = 8;
 const RECENT_PAIRS: i64 = 5;
@@ -20,7 +20,7 @@ pub struct Speaker {
 /// Fetch the most recent conversation pairs for a channel.
 /// Returns up to RECENT_PAIRS entries ordered oldest→newest.
 pub async fn get_history(pool: &PgPool, channel_id: &str) -> AppResult<Vec<HistoryEntry>> {
-    let rows = sqlx::query!(
+    let rows = sqlx::query(
         r#"
         SELECT user_msg, bot_msg
         FROM (
@@ -32,17 +32,17 @@ pub async fn get_history(pool: &PgPool, channel_id: &str) -> AppResult<Vec<Histo
         ) sub
         ORDER BY id ASC
         "#,
-        channel_id,
-        RECENT_PAIRS,
     )
+    .bind(channel_id)
+    .bind(RECENT_PAIRS)
     .fetch_all(pool)
     .await?;
 
     Ok(rows
         .into_iter()
         .map(|r| HistoryEntry {
-            user_msg: r.user_msg,
-            bot_msg: r.bot_msg,
+            user_msg: r.get("user_msg"),
+            bot_msg: r.get("bot_msg"),
         })
         .collect())
 }
@@ -54,17 +54,17 @@ pub async fn push_history(
     user_msg: &str,
     bot_msg: &str,
 ) -> AppResult<()> {
-    sqlx::query!(
+    sqlx::query(
         "INSERT INTO translation_history (channel_id, user_msg, bot_msg) VALUES ($1, $2, $3)",
-        channel_id,
-        user_msg,
-        bot_msg,
     )
+    .bind(channel_id)
+    .bind(user_msg)
+    .bind(bot_msg)
     .execute(pool)
     .await?;
 
     // Prune rows beyond MAX_PAIRS
-    sqlx::query!(
+    sqlx::query(
         r#"
         DELETE FROM translation_history
         WHERE channel_id = $1
@@ -75,9 +75,9 @@ pub async fn push_history(
               LIMIT $2
           )
         "#,
-        channel_id,
-        MAX_PAIRS,
     )
+    .bind(channel_id)
+    .bind(MAX_PAIRS)
     .execute(pool)
     .await?;
 

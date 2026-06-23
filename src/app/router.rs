@@ -6,7 +6,13 @@ use axum::{
 
 use crate::{
     app::AppState,
-    interfaces::http::{agent, ai, audit, chat, guilds, health::health, plans, transcribe, transcribe_live, translate},
+    interfaces::{
+        http::{
+            agent, ai, audit, chat, guilds, health::health, plans, transcribe, transcribe_live,
+            translate,
+        },
+        telegram,
+    },
 };
 
 pub fn build_router(state: AppState) -> Router {
@@ -55,8 +61,14 @@ pub fn build_router(state: AppState) -> Router {
         // Translation — Fase traducción
         .route("/guilds/{guild_id}/translate", post(translate::translate))
         .route("/guilds/{guild_id}/chat", post(chat::chat))
-        .route("/guilds/{guild_id}/transcribe", post(transcribe::transcribe))
-        .route("/guilds/{guild_id}/transcribe-live", post(transcribe_live::transcribe_live))
+        .route(
+            "/guilds/{guild_id}/transcribe",
+            post(transcribe::transcribe),
+        )
+        .route(
+            "/guilds/{guild_id}/transcribe-live",
+            post(transcribe_live::transcribe_live),
+        )
         .route_layer(from_fn_with_state(
             state.clone(),
             crate::core::auth::require_admin_api_key,
@@ -64,6 +76,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health))
+        .route("/telegram/webhook", post(telegram::telegram_webhook))
         .merge(protected)
         .with_state(state)
 }

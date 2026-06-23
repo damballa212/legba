@@ -29,6 +29,9 @@ pub struct AppConfig {
     /// Defaults to "google/gemini-2.5-flash-preview-05-20" if not set.
     pub transcription_fallback_model: String,
     pub tavily_api_key: Option<SecretString>,
+    pub telegram_bot_token: Option<SecretString>,
+    pub telegram_webhook_secret: Option<SecretString>,
+    pub telegram_allowed_chat_ids: Vec<i64>,
 }
 
 impl AppConfig {
@@ -133,6 +136,19 @@ impl AppConfig {
             .get("TAVILY_API_KEY")
             .filter(|v| !v.trim().is_empty())
             .map(|v| SecretString::new(v.clone()));
+        let telegram_bot_token = values
+            .get("TELEGRAM_BOT_TOKEN")
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| SecretString::new(v.clone()));
+        let telegram_webhook_secret = values
+            .get("TELEGRAM_WEBHOOK_SECRET")
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| SecretString::new(v.clone()));
+        let telegram_allowed_chat_ids = values
+            .get("TELEGRAM_ALLOWED_CHAT_IDS")
+            .map(|raw| parse_chat_ids(raw))
+            .transpose()?
+            .unwrap_or_default();
 
         Ok(Self {
             app_host,
@@ -156,6 +172,9 @@ impl AppConfig {
             translation_fallback2_api_key,
             transcription_fallback_model,
             tavily_api_key,
+            telegram_bot_token,
+            telegram_webhook_secret,
+            telegram_allowed_chat_ids,
         })
     }
 
@@ -164,6 +183,20 @@ impl AppConfig {
             .parse()
             .expect("AppConfig validation guarantees a valid socket address")
     }
+}
+
+fn parse_chat_ids(raw: &str) -> AppResult<Vec<i64>> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            part.parse::<i64>().map_err(|_| {
+                AppError::Config(format!(
+                    "TELEGRAM_ALLOWED_CHAT_IDS contains invalid chat id: {part}"
+                ))
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Eq, PartialEq)]
