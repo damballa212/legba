@@ -14,13 +14,11 @@ use crate::{
     core::{
         errors::AppError,
         translation::{
-            get_history, get_speakers, push_history, update_speaker,
-            prompt::build_messages,
+            get_history, get_speakers, prompt::build_messages, push_history, update_speaker,
         },
     },
     interfaces::http::ai::AppErrorResponse,
 };
-
 
 #[derive(Debug, Deserialize)]
 pub struct TranslateRequest {
@@ -91,9 +89,24 @@ pub async fn translate(
         )));
     }
 
-    let lang_a = body.lang_a.to_lowercase();
-    let lang_b = body.lang_b.to_lowercase();
-    let extra_langs: Vec<String> = body.extra_langs.iter().map(|l| l.to_lowercase()).collect();
+    let lang_a = normalize_supported_lang(&body.lang_a).ok_or_else(|| {
+        AppErrorResponse(AppError::Validation(format!(
+            "invalid lang_a '{}': expected a supported ISO 639-1 code",
+            body.lang_a
+        )))
+    })?;
+    let lang_b = normalize_supported_lang(&body.lang_b).ok_or_else(|| {
+        AppErrorResponse(AppError::Validation(format!(
+            "invalid lang_b '{}': expected a supported ISO 639-1 code",
+            body.lang_b
+        )))
+    })?;
+    let extra_langs: Vec<String> = body
+        .extra_langs
+        .iter()
+        .filter_map(|l| normalize_supported_lang(l))
+        .filter(|l| l != &lang_a && l != &lang_b)
+        .collect();
     let channel_id = body.channel_id.as_deref().unwrap_or("unknown");
 
     let (history, speakers) = if let Some(pool) = state.db.as_ref() {
@@ -115,9 +128,15 @@ pub async fn translate(
         body.username.as_deref(),
     );
 
-    let fallback2 = state.config.translation_fallback2_model.as_deref().map(|m| {
-        ModelSlot { model: m, base_url: &fallback2_base_url, api_key: &fallback2_api_key }
-    });
+    let fallback2 = state
+        .config
+        .translation_fallback2_model
+        .as_deref()
+        .map(|m| ModelSlot {
+            model: m,
+            base_url: &fallback2_base_url,
+            api_key: &fallback2_api_key,
+        });
 
     let (translated_raw, model_used) = call_with_fallback(
         &state.config.translation_model,
@@ -133,9 +152,8 @@ pub async fn translate(
     .map_err(AppErrorResponse)?;
 
     // Parse structured JSON response; fall back to raw text + character detection
-    let (translated, source_lang, target_lang) = parse_translation_response(
-        &translated_raw, &text, &lang_a, &lang_b,
-    );
+    let (translated, source_lang, target_lang) =
+        parse_translation_response(&translated_raw, &text, &lang_a, &lang_b);
 
     if translated.is_empty() {
         return Err(AppErrorResponse(AppError::Discord(
@@ -167,7 +185,15 @@ pub async fn translate(
             }
             if text_is_unambiguous {
                 if let Some(uid) = sender_user_id {
-                    if let Err(e) = update_speaker(&pool, &channel_id, &uid, &sender_display_name, &source_lang_clone).await {
+                    if let Err(e) = update_speaker(
+                        &pool,
+                        &channel_id,
+                        &uid,
+                        &sender_display_name,
+                        &source_lang_clone,
+                    )
+                    .await
+                    {
                         warn!(error = %e, "failed to update speaker");
                     }
                 }
@@ -280,7 +306,8 @@ pub(crate) async fn call_with_fallback(
                     Err(e2) => {
                         if let Some(fb2) = fallback2 {
                             warn!(fallback1 = %fb, fallback2 = %fb2.model, error = %e2, "fallback1 failed, trying fallback2");
-                            let text = call_model(fb2.model, fb2.base_url, fb2.api_key, messages).await?;
+                            let text =
+                                call_model(fb2.model, fb2.base_url, fb2.api_key, messages).await?;
                             return Ok((text, fb2.model.to_owned()));
                         }
                         return Err(e2);
@@ -303,6 +330,35 @@ pub(crate) fn is_gemini_model(model: &str) -> bool {
 
 fn is_reasoning_model(model: &str) -> bool {
     model.starts_with("gpt-5") || model.starts_with("o3") || model.starts_with("o4")
+}
+
+fn normalize_supported_lang(value: &str) -> Option<String> {
+    let cleaned = value
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}'))
+        .collect::<String>()
+        .to_lowercase()
+        .replace('_', "-");
+    let code = match cleaned.as_str() {
+        "es" | "spanish" | "espanol" | "español" => "es",
+        "ja" | "japanese" | "japones" | "japonés" => "ja",
+        "ru" | "russian" | "ruso" | "русский" => "ru",
+        "ky" | "kyrgyz" | "kirghiz" => "ky",
+        "en" | "english" | "ingles" | "inglés" => "en",
+        "pt" | "portuguese" | "portugues" | "portugués" => "pt",
+        "fr" | "french" | "frances" | "francés" => "fr",
+        "de" | "german" | "aleman" | "alemán" => "de",
+        "zh" | "chinese" | "chino" => "zh",
+        "ko" | "korean" | "coreano" => "ko",
+        _ => cleaned.split('-').next().filter(|base| {
+            matches!(
+                *base,
+                "es" | "ja" | "ru" | "ky" | "en" | "pt" | "fr" | "de" | "zh" | "ko"
+            )
+        })?,
+    };
+    Some(code.to_owned())
 }
 
 pub(crate) fn to_gemini_contents(messages: &[Value]) -> (String, Vec<Value>) {
@@ -330,16 +386,19 @@ pub(crate) fn to_gemini_contents(messages: &[Value]) -> (String, Vec<Value>) {
 }
 
 fn to_reasoning_messages(messages: &[Value]) -> Vec<Value> {
-    messages.iter().map(|msg| {
-        if msg["role"].as_str() == Some("system") {
-            serde_json::json!({
-                "role": "developer",
-                "content": msg["content"]
-            })
-        } else {
-            msg.clone()
-        }
-    }).collect()
+    messages
+        .iter()
+        .map(|msg| {
+            if msg["role"].as_str() == Some("system") {
+                serde_json::json!({
+                    "role": "developer",
+                    "content": msg["content"]
+                })
+            } else {
+                msg.clone()
+            }
+        })
+        .collect()
 }
 
 pub(crate) async fn call_model(
@@ -390,7 +449,9 @@ pub(crate) async fn call_model(
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        return Err(AppError::Discord(format!("Translation API {status}: {body}")));
+        return Err(AppError::Discord(format!(
+            "Translation API {status}: {body}"
+        )));
     }
 
     let raw: Value = response.json().await?;
@@ -486,7 +547,12 @@ fn is_unambiguous_lang(text: &str) -> bool {
 }
 
 /// Fallback character-based language detection when JSON parsing fails.
-fn detect_langs_by_chars(input: &str, output: &str, lang_a: &str, lang_b: &str) -> (String, String) {
+fn detect_langs_by_chars(
+    input: &str,
+    output: &str,
+    lang_a: &str,
+    lang_b: &str,
+) -> (String, String) {
     let output_has_japanese = output.chars().any(|c| is_japanese_char(c));
     let output_has_cyrillic = output.chars().any(|c| is_cyrillic_char(c));
     let input_has_japanese = input.chars().any(|c| is_japanese_char(c));
@@ -505,4 +571,26 @@ fn detect_langs_by_chars(input: &str, output: &str, lang_a: &str, lang_b: &str) 
     };
 
     (src.to_owned(), tgt.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_supported_lang;
+
+    #[test]
+    fn normalize_supported_lang_accepts_iso_and_aliases() {
+        assert_eq!(normalize_supported_lang("es").as_deref(), Some("es"));
+        assert_eq!(normalize_supported_lang("ru").as_deref(), Some("ru"));
+        assert_eq!(normalize_supported_lang("Russian").as_deref(), Some("ru"));
+        assert_eq!(
+            normalize_supported_lang("\u{2060}ruso").as_deref(),
+            Some("ru")
+        );
+        assert_eq!(normalize_supported_lang("ru-RU").as_deref(), Some("ru"));
+    }
+
+    #[test]
+    fn normalize_supported_lang_rejects_channel_names() {
+        assert_eq!(normalize_supported_lang("\u{2060}ruso-espanol"), None);
+    }
 }
