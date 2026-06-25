@@ -234,7 +234,7 @@ async fn transcribe_telegram_audio(
         &state.config.translation_base_url,
         audio,
         mime_type.as_deref().unwrap_or("audio/ogg"),
-        Some(LANG_A),
+        None,
     )
     .await
 }

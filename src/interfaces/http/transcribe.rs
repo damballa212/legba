@@ -95,7 +95,7 @@ pub async fn transcribe(
         &state.config.translation_base_url,
         &audio_bytes,
         &body.mime_type,
-        Some(&lang_a),
+        None,
     )
     .await
     .map_err(AppErrorResponse)?;
