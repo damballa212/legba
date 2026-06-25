@@ -162,20 +162,31 @@ pub async fn chat(
         "chat complete"
     );
 
-    // Parse the JSON response; fall back to showing raw text in both fields
-    let parsed: Value = serde_json::from_str(raw.trim()).unwrap_or(Value::Null);
+    let parsed: Value = serde_json::from_str(raw.trim()).map_err(|_| {
+        AppErrorResponse(AppError::Discord(
+            "Chat model returned invalid JSON response".to_owned(),
+        ))
+    })?;
 
     let answer_a = parsed
         .get(&a_code)
         .and_then(Value::as_str)
-        .unwrap_or(raw.trim())
+        .ok_or_else(|| {
+            AppErrorResponse(AppError::Discord(format!(
+                "Chat response missing '{a_code}' field"
+            )))
+        })?
         .trim()
         .to_owned();
 
     let answer_b = parsed
         .get(&b_code)
         .and_then(Value::as_str)
-        .unwrap_or(raw.trim())
+        .ok_or_else(|| {
+            AppErrorResponse(AppError::Discord(format!(
+                "Chat response missing '{b_code}' field"
+            )))
+        })?
         .trim()
         .to_owned();
 

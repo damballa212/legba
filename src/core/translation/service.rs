@@ -192,6 +192,8 @@ async fn handle_accepted(
         model = %model_used,
         latency_ms = latency_ms,
         platform = ?req.platform,
+        source_type = ?req.source_type,
+        channel_id = %req.channel_id,
         "translation accepted"
     );
 
@@ -251,6 +253,15 @@ async fn record_failed_event(
     error: &AppError,
     latency_ms: u128,
 ) {
+    warn!(
+        error = %error,
+        latency_ms = latency_ms,
+        platform = ?req.platform,
+        source_type = ?req.source_type,
+        channel_id = %req.channel_id,
+        "translation failed"
+    );
+
     let Some(pool) = db else { return };
 
     let event = build_event(req, TranslationValidationStatus::Failed, latency_ms)

@@ -68,7 +68,7 @@ fn config_from_env_parses_server_address() {
 
     assert_eq!(config.server_addr().to_string(), "127.0.0.1:9090");
     assert_eq!(
-        config.database_url,
+        config.database_url.expose_secret(),
         "postgres://postgres:postgres@localhost:5432/discord_ai_admin"
     );
     assert_eq!(config.discord_bot_token.expose_secret(), "test-token");

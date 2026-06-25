@@ -17,7 +17,7 @@ async fn main() -> AppResult<()> {
     let config = AppConfig::from_env()?;
     init_tracing(&config.rust_log);
 
-    let pool = connect_pool(&config.database_url).await?;
+    let pool = connect_pool(config.database_url.expose_secret()).await?;
     run_migrations(&pool).await?;
     let addr = config.server_addr();
     let state = AppState::new(config, pool);

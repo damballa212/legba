@@ -59,7 +59,11 @@ pub async fn telegram_webhook(
         return Ok((StatusCode::OK, Json(json!({ "ok": true, "ignored": true }))));
     };
 
-    if !is_chat_allowed(inbound.chat_id, &state.config.telegram_allowed_chat_ids) {
+    if !is_chat_allowed(
+        inbound.chat_id,
+        &state.config.telegram_allowed_chat_ids,
+        state.config.telegram_allow_all_chats,
+    ) {
         return Err(AppErrorResponse(AppError::Unauthorized(format!(
             "Telegram chat {} is not allowed",
             inbound.chat_id

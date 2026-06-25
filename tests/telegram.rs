@@ -79,12 +79,13 @@ fn webhook_secret_requires_exact_match() {
 fn allowed_chat_ids_parse_and_match_optional_allowlist() {
     let allowlist = parse_allowed_chat_ids(" -1001234567890,42 ").expect("valid allowlist");
 
-    assert!(is_chat_allowed(-1001234567890, &allowlist));
-    assert!(is_chat_allowed(42, &allowlist));
-    assert!(!is_chat_allowed(99, &allowlist));
+    assert!(is_chat_allowed(-1001234567890, &allowlist, false));
+    assert!(is_chat_allowed(42, &allowlist, false));
+    assert!(!is_chat_allowed(99, &allowlist, false));
 
     let empty = parse_allowed_chat_ids("").expect("empty allowlist is valid");
-    assert!(is_chat_allowed(99, &empty));
+    assert!(!is_chat_allowed(99, &empty, false));
+    assert!(is_chat_allowed(99, &empty, true));
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use std::{collections::HashMap, env, fmt, net::SocketAddr};
+use subtle::ConstantTimeEq;
 
 use crate::core::errors::{AppError, AppResult};
 
@@ -6,7 +7,7 @@ use crate::core::errors::{AppError, AppResult};
 pub struct AppConfig {
     pub app_host: String,
     pub app_port: u16,
-    pub database_url: String,
+    pub database_url: SecretString,
     pub discord_bot_token: SecretString,
     pub api_admin_token: SecretString,
     pub rust_log: String,
@@ -32,6 +33,7 @@ pub struct AppConfig {
     pub telegram_bot_token: Option<SecretString>,
     pub telegram_webhook_secret: Option<SecretString>,
     pub telegram_allowed_chat_ids: Vec<i64>,
+    pub telegram_allow_all_chats: bool,
 }
 
 impl AppConfig {
@@ -65,7 +67,7 @@ impl AppConfig {
             })
             .transpose()?
             .unwrap_or(8080);
-        let database_url = required(&values, "DATABASE_URL")?;
+        let database_url = SecretString::new(required(&values, "DATABASE_URL")?);
         let discord_bot_token = SecretString::new(required(&values, "DISCORD_BOT_TOKEN")?);
         let api_admin_token = SecretString::new(required(&values, "API_ADMIN_TOKEN")?);
         let rust_log = values
@@ -144,6 +146,10 @@ impl AppConfig {
             .get("TELEGRAM_WEBHOOK_SECRET")
             .filter(|v| !v.trim().is_empty())
             .map(|v| SecretString::new(v.clone()));
+        let telegram_allow_all_chats = values
+            .get("TELEGRAM_ALLOW_ALL_CHATS")
+            .map(|v| v.to_lowercase() == "true")
+            .unwrap_or(false);
         let telegram_allowed_chat_ids = values
             .get("TELEGRAM_ALLOWED_CHAT_IDS")
             .map(|raw| parse_chat_ids(raw))
@@ -175,6 +181,7 @@ impl AppConfig {
             telegram_bot_token,
             telegram_webhook_secret,
             telegram_allowed_chat_ids,
+            telegram_allow_all_chats,
         })
     }
 
@@ -209,6 +216,14 @@ impl SecretString {
 
     pub fn expose_secret(&self) -> &str {
         &self.0
+    }
+}
+
+impl SecretString {
+    pub fn ct_eq(&self, other: &str) -> bool {
+        let a = self.0.as_bytes();
+        let b = other.as_bytes();
+        a.len() == b.len() && a.ct_eq(b).into()
     }
 }
 

@@ -11,6 +11,17 @@ use super::models::{TelegramApiResponse, TelegramFile, TelegramSendMessageReques
 const TELEGRAM_API_BASE: &str = "https://api.telegram.org";
 const TELEGRAM_FILE_BASE: &str = "https://api.telegram.org/file";
 
+fn redact_token_from_error(error: &reqwest::Error) -> String {
+    let msg = error.to_string();
+    if let Some(start) = msg.find("/bot")
+        && let Some(end) = msg[start + 4..].find('/')
+    {
+        let token = &msg[start + 4..start + 4 + end];
+        return msg.replace(token, "REDACTED");
+    }
+    msg
+}
+
 #[derive(Clone, Debug)]
 pub struct TelegramClient {
     http: Client,
@@ -27,8 +38,13 @@ impl TelegramClient {
             ));
         }
 
+        let http = Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|e| AppError::Discord(format!("failed to build Telegram HTTP client: {e}")))?;
+
         Ok(Self {
-            http: Client::new(),
+            http,
             api_base_url: TELEGRAM_API_BASE.to_owned(),
             file_base_url: TELEGRAM_FILE_BASE.to_owned(),
             token: SecretString::new(token),
@@ -59,13 +75,19 @@ impl TelegramClient {
             .post(self.method_url("getFile"))
             .json(&json!({ "file_id": file_id }))
             .send()
-            .await?;
+            .await
+            .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
 
         parse_telegram_response(response.json::<TelegramApiResponse<TelegramFile>>().await?)
     }
 
     pub async fn download_file(&self, file_path: &str) -> AppResult<Vec<u8>> {
-        let response = self.http.get(self.file_url(file_path)).send().await?;
+        let response = self
+            .http
+            .get(self.file_url(file_path))
+            .send()
+            .await
+            .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
@@ -91,7 +113,8 @@ impl TelegramClient {
             .post(self.method_url("sendMessage"))
             .json(&payload)
             .send()
-            .await?;
+            .await
+            .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
 
         parse_telegram_response::<serde_json::Value>(
             response
@@ -128,7 +151,8 @@ impl TelegramClient {
             .post(self.method_url("sendVoice"))
             .multipart(form)
             .send()
-            .await?;
+            .await
+            .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
 
         parse_telegram_response::<serde_json::Value>(
             response

@@ -67,8 +67,19 @@ pub fn verify_webhook_secret(header_value: Option<&str>, expected_secret: &str) 
     }
 
     match header_value {
-        Some(actual) if actual == expected => Ok(()),
-        _ => Err(AppError::Unauthorized(
+        Some(actual) => {
+            use subtle::ConstantTimeEq;
+            let a = actual.as_bytes();
+            let b = expected.as_bytes();
+            if a.len() == b.len() && bool::from(a.ct_eq(b)) {
+                Ok(())
+            } else {
+                Err(AppError::Unauthorized(
+                    "missing or invalid Telegram webhook secret".to_owned(),
+                ))
+            }
+        }
+        None => Err(AppError::Unauthorized(
             "missing or invalid Telegram webhook secret".to_owned(),
         )),
     }
@@ -88,8 +99,8 @@ pub fn parse_allowed_chat_ids(raw: &str) -> AppResult<Vec<i64>> {
         .collect()
 }
 
-pub fn is_chat_allowed(chat_id: i64, allowed_chat_ids: &[i64]) -> bool {
-    allowed_chat_ids.is_empty() || allowed_chat_ids.contains(&chat_id)
+pub fn is_chat_allowed(chat_id: i64, allowed_chat_ids: &[i64], allow_all: bool) -> bool {
+    allow_all || allowed_chat_ids.contains(&chat_id)
 }
 
 pub fn telegram_context_id(chat_id: i64) -> String {

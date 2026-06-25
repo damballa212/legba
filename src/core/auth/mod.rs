@@ -34,13 +34,27 @@ pub fn verify_admin_headers(headers: &HeaderMap, expected_token: &str) -> AppRes
 
     let api_key = headers.get(X_API_KEY).and_then(|value| value.to_str().ok());
 
-    if bearer == Some(expected_token) || api_key == Some(expected_token) {
+    let matches = bearer
+        .map(|b| constant_time_eq(b, expected_token))
+        .unwrap_or(false)
+        || api_key
+            .map(|k| constant_time_eq(k, expected_token))
+            .unwrap_or(false);
+
+    if matches {
         Ok(())
     } else {
         Err(AppError::Unauthorized(
             "missing or invalid admin API token".to_owned(),
         ))
     }
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    use subtle::ConstantTimeEq;
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    a.len() == b.len() && a.ct_eq(b).into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
