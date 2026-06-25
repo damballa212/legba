@@ -1,5 +1,41 @@
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::fmt;
 use tracing::warn;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValidationCode {
+    EmptyOutput,
+    SourceEqualsTarget,
+    TargetNotInChannelPair,
+    OutputWrongScript,
+    OutputLooksLikeSource,
+}
+
+impl ValidationCode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::EmptyOutput => "empty_output",
+            Self::SourceEqualsTarget => "source_equals_target",
+            Self::TargetNotInChannelPair => "target_not_in_channel_pair",
+            Self::OutputWrongScript => "output_wrong_script",
+            Self::OutputLooksLikeSource => "output_looks_like_source",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ValidationError {
+    pub code: ValidationCode,
+    pub message: String,
+}
+
+impl fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code.as_str(), self.message)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ParsedTranslation {
@@ -75,7 +111,8 @@ pub fn parse_and_validate_translation_response(
         &target_lang,
         lang_a,
         lang_b,
-    )?;
+    )
+    .map_err(|e| e.to_string())?;
     Ok(ParsedTranslation {
         translated,
         source_lang,
@@ -90,39 +127,54 @@ pub fn validate_translation_result(
     target_lang: &str,
     lang_a: &str,
     lang_b: &str,
-) -> Result<(), String> {
+) -> Result<(), ValidationError> {
     let translated = translated.trim();
     if translated.is_empty() {
-        return Err("translation is empty".to_owned());
+        return Err(ValidationError {
+            code: ValidationCode::EmptyOutput,
+            message: "translation is empty".to_owned(),
+        });
     }
 
     if source_lang == target_lang {
-        return Err(format!(
-            "source and target languages are identical: {source_lang}"
-        ));
+        return Err(ValidationError {
+            code: ValidationCode::SourceEqualsTarget,
+            message: format!("source and target languages are identical: {source_lang}"),
+        });
     }
 
     if target_lang != lang_a && target_lang != lang_b {
-        return Err(format!(
-            "target language '{target_lang}' is not in channel pair"
-        ));
+        return Err(ValidationError {
+            code: ValidationCode::TargetNotInChannelPair,
+            message: format!("target language '{target_lang}' is not in channel pair"),
+        });
     }
 
     if dominant_lang_by_script(input, lang_a, lang_b) == Some(target_lang.to_owned()) {
-        return Err(format!(
-            "input already appears to be in target language '{target_lang}'"
-        ));
+        return Err(ValidationError {
+            code: ValidationCode::OutputWrongScript,
+            message: format!("input already appears to be in target language '{target_lang}'"),
+        });
     }
 
     match expected_output_script(target_lang) {
         ExpectedScript::Cyrillic if !has_cyrillic(translated) => {
-            return Err("expected Cyrillic output for Russian target".to_owned());
+            return Err(ValidationError {
+                code: ValidationCode::OutputWrongScript,
+                message: "expected Cyrillic output for Russian target".to_owned(),
+            });
         }
         ExpectedScript::Japanese if !has_japanese(translated) => {
-            return Err("expected Japanese output for Japanese target".to_owned());
+            return Err(ValidationError {
+                code: ValidationCode::OutputWrongScript,
+                message: "expected Japanese output for Japanese target".to_owned(),
+            });
         }
         ExpectedScript::Latin if has_cyrillic(translated) || has_japanese(translated) => {
-            return Err("expected Latin-script output for Spanish target".to_owned());
+            return Err(ValidationError {
+                code: ValidationCode::OutputWrongScript,
+                message: "expected Latin-script output for Spanish target".to_owned(),
+            });
         }
         ExpectedScript::Latin => {}
         ExpectedScript::Any => {}
@@ -133,9 +185,12 @@ pub fn validate_translation_result(
         && dominant_lang_by_script(translated, lang_a, lang_b).as_deref()
             == Some(input_lang.as_str())
     {
-        return Err(format!(
-            "translation appears to remain in source language '{input_lang}'"
-        ));
+        return Err(ValidationError {
+            code: ValidationCode::OutputLooksLikeSource,
+            message: format!(
+                "translation appears to remain in source language '{input_lang}'"
+            ),
+        });
     }
 
     Ok(())
@@ -281,7 +336,7 @@ fn detect_langs_by_chars(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_unambiguous_lang, normalize_supported_lang, parse_translation_response,
+        ValidationCode, is_unambiguous_lang, normalize_supported_lang, parse_translation_response,
         validate_translation_result,
     };
 
@@ -385,10 +440,9 @@ mod tests {
             "ru",
         );
         assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .contains("source and target languages are identical")
+        assert_eq!(
+            result.unwrap_err().code,
+            ValidationCode::SourceEqualsTarget
         );
     }
 
