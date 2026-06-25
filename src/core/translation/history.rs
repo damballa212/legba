@@ -84,7 +84,7 @@ pub async fn push_history(
     Ok(())
 }
 
-/// Return known speakers for a channel (who speaks what language).
+/// Return known speakers for a channel (their stable/home language).
 pub async fn get_speakers(pool: &PgPool, channel_id: &str) -> AppResult<Vec<Speaker>> {
     let rows = sqlx::query_as::<_, (String, Option<String>, String)>(
         "SELECT user_id, display_name, lang FROM translation_speakers WHERE channel_id = $1 ORDER BY seen_at ASC",
@@ -103,7 +103,10 @@ pub async fn get_speakers(pool: &PgPool, channel_id: &str) -> AppResult<Vec<Spea
         .collect())
 }
 
-/// Upsert the observed language for a user in a channel.
+/// Record a speaker's stable/home language.
+///
+/// Existing speaker language is intentionally preserved: language-exchange users
+/// often write or speak in the language they are practicing.
 pub async fn update_speaker(
     pool: &PgPool,
     channel_id: &str,
@@ -116,7 +119,7 @@ pub async fn update_speaker(
         INSERT INTO translation_speakers (channel_id, user_id, display_name, lang, seen_at)
         VALUES ($1, $2, $3, $4, now())
         ON CONFLICT (channel_id, user_id)
-        DO UPDATE SET display_name = EXCLUDED.display_name, lang = EXCLUDED.lang, seen_at = now()
+        DO UPDATE SET display_name = EXCLUDED.display_name, seen_at = now()
         "#,
     )
     .bind(channel_id)

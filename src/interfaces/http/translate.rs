@@ -41,6 +41,13 @@ pub struct TranslateResponse {
     pub model_used: String,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedTranslation {
+    pub translated: String,
+    pub source_lang: String,
+    pub target_lang: String,
+}
+
 /// POST /guilds/{guild_id}/translate
 #[instrument(skip(state), name = "http.translate")]
 pub async fn translate(
@@ -138,7 +145,7 @@ pub async fn translate(
             api_key: &fallback2_api_key,
         });
 
-    let (translated_raw, model_used) = call_with_fallback(
+    let (translation, model_used) = call_translation_with_fallback(
         &state.config.translation_model,
         state.config.translation_fallback_model.as_deref(),
         &state.config.translation_base_url,
@@ -147,23 +154,22 @@ pub async fn translate(
         &fallback_api_key,
         fallback2.as_ref(),
         &messages,
+        &text,
+        &lang_a,
+        &lang_b,
     )
     .await
     .map_err(AppErrorResponse)?;
 
-    // Parse structured JSON response; fall back to raw text + character detection
-    let (translated, source_lang, target_lang) =
-        parse_translation_response(&translated_raw, &text, &lang_a, &lang_b);
-
-    if translated.is_empty() {
+    if translation.translated.is_empty() {
         return Err(AppErrorResponse(AppError::Discord(
             "Translation returned empty response".to_owned(),
         )));
     }
 
     info!(
-        source = %source_lang,
-        target = %target_lang,
+        source = %translation.source_lang,
+        target = %translation.target_lang,
         model = %model_used,
         latency_ms = started_at.elapsed().as_millis(),
         "translation complete"
@@ -173,8 +179,8 @@ pub async fn translate(
         let pool = pool.clone();
         let channel_id = channel_id.to_owned();
         let text_clone = text.clone();
-        let translated_clone = translated.clone();
-        let source_lang_clone = source_lang.clone();
+        let translated_clone = translation.translated.clone();
+        let source_lang_clone = translation.source_lang.clone();
         let sender_user_id = body.user_id.clone();
         let sender_display_name = body.username.clone().unwrap_or_default();
         let text_is_unambiguous = is_unambiguous_lang(&text);
@@ -183,20 +189,18 @@ pub async fn translate(
             if let Err(e) = push_history(&pool, &channel_id, &text_clone, &translated_clone).await {
                 warn!(error = %e, "failed to save translation history");
             }
-            if text_is_unambiguous {
-                if let Some(uid) = sender_user_id {
-                    if let Err(e) = update_speaker(
-                        &pool,
-                        &channel_id,
-                        &uid,
-                        &sender_display_name,
-                        &source_lang_clone,
-                    )
-                    .await
-                    {
-                        warn!(error = %e, "failed to update speaker");
-                    }
-                }
+            if text_is_unambiguous
+                && let Some(uid) = sender_user_id
+                && let Err(e) = update_speaker(
+                    &pool,
+                    &channel_id,
+                    &uid,
+                    &sender_display_name,
+                    &source_lang_clone,
+                )
+                .await
+            {
+                warn!(error = %e, "failed to update speaker");
             }
         });
     }
@@ -205,9 +209,9 @@ pub async fn translate(
         StatusCode::OK,
         Json(TranslateResponse {
             original: text,
-            translated,
-            source_lang,
-            target_lang,
+            translated: translation.translated,
+            source_lang: translation.source_lang,
+            target_lang: translation.target_lang,
             model_used,
         }),
     ))
@@ -223,24 +227,8 @@ pub(crate) fn parse_translation_response(
     let trimmed = raw.trim();
 
     // Try JSON parse
-    if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-        if let Some(translated) = parsed["translated"].as_str() {
-            let translated = translated.trim().to_owned();
-            let source = parsed["source_lang"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-
-            if !translated.is_empty() && !source.is_empty() {
-                let target = if source == lang_a {
-                    lang_b.to_owned()
-                } else {
-                    lang_a.to_owned()
-                };
-                return (translated, source, target);
-            }
-        }
+    if let Some(parsed) = parsed_translation_from_json(trimmed, lang_a, lang_b) {
+        return parsed;
     }
 
     // Strip markdown JSON fences if present
@@ -251,32 +239,118 @@ pub(crate) fn parse_translation_response(
         .unwrap_or(trimmed)
         .trim();
 
-    if stripped != trimmed {
-        if let Ok(parsed) = serde_json::from_str::<Value>(stripped) {
-            if let Some(translated) = parsed["translated"].as_str() {
-                let translated = translated.trim().to_owned();
-                let source = parsed["source_lang"]
-                    .as_str()
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
-
-                if !translated.is_empty() && !source.is_empty() {
-                    let target = if source == lang_a {
-                        lang_b.to_owned()
-                    } else {
-                        lang_a.to_owned()
-                    };
-                    return (translated, source, target);
-                }
-            }
-        }
+    if stripped != trimmed
+        && let Some(parsed) = parsed_translation_from_json(stripped, lang_a, lang_b)
+    {
+        return parsed;
     }
 
     // Fallback: use raw text as translation, detect language by characters
     warn!(raw = %trimmed, "LLM did not return valid JSON, falling back to character detection");
     let (source, target) = detect_langs_by_chars(input, trimmed, lang_a, lang_b);
     (trimmed.to_owned(), source, target)
+}
+
+fn parsed_translation_from_json(
+    raw: &str,
+    lang_a: &str,
+    lang_b: &str,
+) -> Option<(String, String, String)> {
+    let parsed = serde_json::from_str::<Value>(raw).ok()?;
+    let translated = parsed["translated"].as_str()?.trim().to_owned();
+    let source = parsed["source_lang"].as_str()?.trim().to_owned();
+
+    if translated.is_empty() || source.is_empty() {
+        return None;
+    }
+
+    let target = if source == lang_a {
+        lang_b.to_owned()
+    } else {
+        lang_a.to_owned()
+    };
+    Some((translated, source, target))
+}
+
+pub(crate) fn parse_and_validate_translation_response(
+    raw: &str,
+    input: &str,
+    lang_a: &str,
+    lang_b: &str,
+) -> Result<ParsedTranslation, String> {
+    let (translated, source_lang, target_lang) =
+        parse_translation_response(raw, input, lang_a, lang_b);
+    validate_translation_result(
+        input,
+        &translated,
+        &source_lang,
+        &target_lang,
+        lang_a,
+        lang_b,
+    )?;
+    Ok(ParsedTranslation {
+        translated,
+        source_lang,
+        target_lang,
+    })
+}
+
+pub(crate) fn validate_translation_result(
+    input: &str,
+    translated: &str,
+    source_lang: &str,
+    target_lang: &str,
+    lang_a: &str,
+    lang_b: &str,
+) -> Result<(), String> {
+    let translated = translated.trim();
+    if translated.is_empty() {
+        return Err("translation is empty".to_owned());
+    }
+
+    if source_lang == target_lang {
+        return Err(format!(
+            "source and target languages are identical: {source_lang}"
+        ));
+    }
+
+    if target_lang != lang_a && target_lang != lang_b {
+        return Err(format!(
+            "target language '{target_lang}' is not in channel pair"
+        ));
+    }
+
+    if dominant_lang_by_script(input, lang_a, lang_b) == Some(target_lang.to_owned()) {
+        return Err(format!(
+            "input already appears to be in target language '{target_lang}'"
+        ));
+    }
+
+    match expected_output_script(target_lang) {
+        ExpectedScript::Cyrillic if !has_cyrillic(translated) => {
+            return Err("expected Cyrillic output for Russian target".to_owned());
+        }
+        ExpectedScript::Japanese if !has_japanese(translated) => {
+            return Err("expected Japanese output for Japanese target".to_owned());
+        }
+        ExpectedScript::Latin if has_cyrillic(translated) || has_japanese(translated) => {
+            return Err("expected Latin-script output for Spanish target".to_owned());
+        }
+        ExpectedScript::Latin => {}
+        ExpectedScript::Any => {}
+        _ => {}
+    }
+
+    if let Some(input_lang) = dominant_lang_by_script(input, lang_a, lang_b)
+        && dominant_lang_by_script(translated, lang_a, lang_b).as_deref()
+            == Some(input_lang.as_str())
+    {
+        return Err(format!(
+            "translation appears to remain in source language '{input_lang}'"
+        ));
+    }
+
+    Ok(())
 }
 
 pub(crate) struct ModelSlot<'a> {
@@ -286,6 +360,7 @@ pub(crate) struct ModelSlot<'a> {
 }
 
 /// Call primary model; on failure try fallback1, then fallback2.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn call_with_fallback(
     model: &str,
     fallback_model: Option<&str>,
@@ -297,7 +372,7 @@ pub(crate) async fn call_with_fallback(
     messages: &[serde_json::Value],
 ) -> Result<(String, String), AppError> {
     match call_model(model, base_url, api_key, messages).await {
-        Ok(text) => return Ok((text, model.to_owned())),
+        Ok(text) => Ok((text, model.to_owned())),
         Err(e) => {
             if let Some(fb) = fallback_model {
                 warn!(primary = %model, fallback = %fb, error = %e, "primary failed, trying fallback1");
@@ -322,6 +397,78 @@ pub(crate) async fn call_with_fallback(
             Err(e)
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn call_translation_with_fallback(
+    model: &str,
+    fallback_model: Option<&str>,
+    base_url: &str,
+    api_key: &str,
+    fallback_base_url: &str,
+    fallback_api_key: &str,
+    fallback2: Option<&ModelSlot<'_>>,
+    messages: &[serde_json::Value],
+    input: &str,
+    lang_a: &str,
+    lang_b: &str,
+) -> Result<(ParsedTranslation, String), AppError> {
+    let mut errors: Vec<String> = Vec::new();
+
+    match call_model(model, base_url, api_key, messages).await {
+        Ok(raw) => match parse_and_validate_translation_response(&raw, input, lang_a, lang_b) {
+            Ok(parsed) => return Ok((parsed, model.to_owned())),
+            Err(error) => {
+                warn!(model = %model, error = %error, "primary returned invalid translation");
+                errors.push(format!("{model}: {error}"));
+            }
+        },
+        Err(error) => {
+            warn!(model = %model, error = %error, "primary translation call failed");
+            errors.push(format!("{model}: {error}"));
+        }
+    }
+
+    if let Some(fb) = fallback_model {
+        match call_model(fb, fallback_base_url, fallback_api_key, messages).await {
+            Ok(raw) => match parse_and_validate_translation_response(&raw, input, lang_a, lang_b) {
+                Ok(parsed) => return Ok((parsed, fb.to_owned())),
+                Err(error) => {
+                    warn!(model = %fb, error = %error, "fallback1 returned invalid translation");
+                    errors.push(format!("{fb}: {error}"));
+                }
+            },
+            Err(error) => {
+                warn!(model = %fb, error = %error, "fallback1 translation call failed");
+                errors.push(format!("{fb}: {error}"));
+            }
+        }
+    }
+
+    if let Some(fb2) = fallback2 {
+        match call_model(fb2.model, fb2.base_url, fb2.api_key, messages).await {
+            Ok(raw) => {
+                let parsed = parse_and_validate_translation_response(&raw, input, lang_a, lang_b)
+                    .map_err(|error| {
+                    AppError::Discord(format!(
+                        "All translation models returned invalid output; last error: {}",
+                        error
+                    ))
+                })?;
+                return Ok((parsed, fb2.model.to_owned()));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    Err(AppError::Discord(format!(
+        "All translation models failed or returned invalid output{}",
+        if errors.is_empty() {
+            String::new()
+        } else {
+            format!("; errors: {}", errors.join(" | "))
+        }
+    )))
 }
 
 pub(crate) fn is_gemini_model(model: &str) -> bool {
@@ -521,6 +668,55 @@ fn is_cyrillic_char(c: char) -> bool {
     matches!(c as u32, 0x0400..=0x04FF)
 }
 
+fn has_japanese(text: &str) -> bool {
+    text.chars().any(is_japanese_char)
+}
+
+fn has_cyrillic(text: &str) -> bool {
+    text.chars().any(is_cyrillic_char)
+}
+
+enum ExpectedScript {
+    Cyrillic,
+    Japanese,
+    Latin,
+    Any,
+}
+
+fn expected_output_script(lang: &str) -> ExpectedScript {
+    match lang {
+        "ru" | "ky" => ExpectedScript::Cyrillic,
+        "ja" => ExpectedScript::Japanese,
+        "es" | "en" | "pt" | "fr" | "de" => ExpectedScript::Latin,
+        _ => ExpectedScript::Any,
+    }
+}
+
+fn dominant_lang_by_script(text: &str, lang_a: &str, lang_b: &str) -> Option<String> {
+    let japanese = text.chars().filter(|&c| is_japanese_char(c)).count();
+    let cyrillic = text.chars().filter(|&c| is_cyrillic_char(c)).count();
+    let latin = text.chars().filter(|&c| c.is_ascii_alphabetic()).count();
+
+    if japanese >= 2 && japanese > cyrillic && japanese > latin / 2 {
+        return Some("ja".to_owned());
+    }
+    if cyrillic >= 3 && cyrillic > japanese && cyrillic > latin / 2 {
+        return Some(
+            if lang_a == "ky" || lang_b == "ky" {
+                "ky"
+            } else {
+                "ru"
+            }
+            .to_owned(),
+        );
+    }
+    if latin >= 4 && japanese == 0 && cyrillic == 0 && (lang_a == "es" || lang_b == "es") {
+        return Some("es".to_owned());
+    }
+
+    None
+}
+
 /// Returns true only when the message contains enough unambiguous characters
 /// to reliably identify the sender's language.
 fn is_unambiguous_lang(text: &str) -> bool {
@@ -553,10 +749,10 @@ fn detect_langs_by_chars(
     lang_a: &str,
     lang_b: &str,
 ) -> (String, String) {
-    let output_has_japanese = output.chars().any(|c| is_japanese_char(c));
-    let output_has_cyrillic = output.chars().any(|c| is_cyrillic_char(c));
-    let input_has_japanese = input.chars().any(|c| is_japanese_char(c));
-    let input_has_cyrillic = input.chars().any(|c| is_cyrillic_char(c));
+    let output_has_japanese = output.chars().any(is_japanese_char);
+    let output_has_cyrillic = output.chars().any(is_cyrillic_char);
+    let input_has_japanese = input.chars().any(is_japanese_char);
+    let input_has_cyrillic = input.chars().any(is_cyrillic_char);
 
     let (src, tgt) = if output_has_japanese {
         ("es", "ja")
@@ -575,7 +771,9 @@ fn detect_langs_by_chars(
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_supported_lang;
+    use super::{
+        normalize_supported_lang, parse_translation_response, validate_translation_result,
+    };
 
     #[test]
     fn normalize_supported_lang_accepts_iso_and_aliases() {
@@ -592,5 +790,77 @@ mod tests {
     #[test]
     fn normalize_supported_lang_rejects_channel_names() {
         assert_eq!(normalize_supported_lang("\u{2060}ruso-espanol"), None);
+    }
+
+    #[test]
+    fn validation_rejects_spanish_output_for_spanish_to_russian() {
+        let (translated, source_lang, target_lang) = parse_translation_response(
+            r#"{"translated":"Jaja, no pasa nada, olvidémoslo","source_lang":"es"}"#,
+            "Хаха да ладно, забудем",
+            "es",
+            "ru",
+        );
+
+        assert_eq!(source_lang, "es");
+        assert_eq!(target_lang, "ru");
+        assert!(
+            validate_translation_result(
+                "Хаха да ладно, забудем",
+                &translated,
+                &source_lang,
+                &target_lang,
+                "es",
+                "ru"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn validation_accepts_spanish_practice_translated_back_to_russian() {
+        let (translated, source_lang, target_lang) = parse_translation_response(
+            r#"{"translated":"Хаха, всё нормально, забудем","source_lang":"es"}"#,
+            "Jaja, no pasa nada, olvidémoslo",
+            "es",
+            "ru",
+        );
+
+        assert_eq!(source_lang, "es");
+        assert_eq!(target_lang, "ru");
+        assert!(
+            validate_translation_result(
+                "Jaja, no pasa nada, olvidémoslo",
+                &translated,
+                &source_lang,
+                &target_lang,
+                "es",
+                "ru"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn validation_rejects_japanese_output_for_japanese_to_spanish() {
+        let (translated, source_lang, target_lang) = parse_translation_response(
+            r#"{"translated":"もしその時がきたら","source_lang":"ja"}"#,
+            "もしその時がきたら",
+            "es",
+            "ja",
+        );
+
+        assert_eq!(source_lang, "ja");
+        assert_eq!(target_lang, "es");
+        assert!(
+            validate_translation_result(
+                "もしその時がきたら",
+                &translated,
+                &source_lang,
+                &target_lang,
+                "es",
+                "ja"
+            )
+            .is_err()
+        );
     }
 }

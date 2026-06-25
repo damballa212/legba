@@ -40,6 +40,7 @@ pub fn extract_inbound_message(update: &TelegramUpdate) -> Option<InboundTelegra
     Some(InboundTelegramMessage {
         chat_id: message.chat.id,
         message_id: message.message_id,
+        message_date: message.date,
         user_id: user.id,
         display_name,
         content,

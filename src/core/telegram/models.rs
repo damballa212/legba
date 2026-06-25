@@ -11,6 +11,7 @@ pub struct TelegramMessage {
     pub message_id: i64,
     pub from: Option<TelegramUser>,
     pub chat: TelegramChat,
+    pub date: Option<i64>,
     pub text: Option<String>,
     pub voice: Option<TelegramVoice>,
 }
@@ -53,6 +54,7 @@ pub enum InboundTelegramContent {
 pub struct InboundTelegramMessage {
     pub chat_id: i64,
     pub message_id: i64,
+    pub message_date: Option<i64>,
     pub user_id: i64,
     pub display_name: String,
     pub content: InboundTelegramContent,

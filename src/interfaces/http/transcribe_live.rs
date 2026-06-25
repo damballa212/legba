@@ -12,8 +12,7 @@ use crate::{
     core::{
         errors::AppError,
         translation::{
-            get_history, get_speakers, push_history, update_speaker,
-            prompt::build_messages,
+            get_history, get_speakers, prompt::build_messages, push_history, update_speaker,
         },
     },
     interfaces::http::{ai::AppErrorResponse, transcribe::call_whisper, translate},
@@ -85,7 +84,7 @@ pub async fn transcribe_live(
         .decode(&body.audio_b64)
         .map_err(|e| AppError::Validation(format!("Invalid base64 audio: {e}")))?;
 
-    // 2. Look up speaker info for language hint
+    // 2. Look up speaker info for translation context.
     let extra_langs: Vec<String> = Vec::new();
 
     let (history, speakers) = if let Some(pool) = state.db.as_ref() {
@@ -96,19 +95,14 @@ pub async fn transcribe_live(
         (vec![], vec![])
     };
 
-    let lang_hint = body
-        .user_id
-        .as_deref()
-        .and_then(|uid| speakers.iter().find(|s| s.user_id == uid))
-        .map(|s| s.lang.as_str());
-
-    // 3. Transcribe with Whisper
+    // 3. Transcribe with Whisper. Do not constrain language: users practice
+    // speaking the other language in these channels.
     let transcript = call_whisper(
         &api_key,
         &state.config.translation_base_url,
         &audio_bytes,
         &body.mime_type,
-        lang_hint,
+        None,
     )
     .await
     .map_err(AppErrorResponse)?;
@@ -119,7 +113,7 @@ pub async fn transcribe_live(
         )));
     }
 
-    info!(transcript = %transcript, lang_hint = ?lang_hint, "live whisper transcription done");
+    info!(transcript = %transcript, "live whisper transcription done");
 
     // 4. Translate using existing pipeline
 
@@ -150,15 +144,17 @@ pub async fn transcribe_live(
         .map(|k| k.expose_secret().to_owned())
         .unwrap_or_else(|| api_key.clone());
 
-    let fallback2 = state.config.translation_fallback2_model.as_deref().map(|m| {
-        translate::ModelSlot {
+    let fallback2 = state
+        .config
+        .translation_fallback2_model
+        .as_deref()
+        .map(|m| translate::ModelSlot {
             model: m,
             base_url: &state.config.translation_fallback2_base_url,
             api_key: &fallback2_api_key,
-        }
-    });
+        });
 
-    let (translated_raw, _model_used) = translate::call_with_fallback(
+    let (translation, _model_used) = translate::call_translation_with_fallback(
         &state.config.translation_model,
         state.config.translation_fallback_model.as_deref(),
         &state.config.translation_base_url,
@@ -167,21 +163,21 @@ pub async fn transcribe_live(
         &fallback_api_key,
         fallback2.as_ref(),
         &messages,
+        &transcript,
+        &lang_a,
+        &lang_b,
     )
     .await
     .map_err(AppErrorResponse)?;
 
-    let (translated, source_lang, target_lang) =
-        translate::parse_translation_response(&translated_raw, &transcript, &lang_a, &lang_b);
-
-    info!(source = %source_lang, target = %target_lang, "live translation done");
+    info!(source = %translation.source_lang, target = %translation.target_lang, "live translation done");
 
     // 4. Persist asynchronously
     if let Some(pool) = state.db.as_ref() {
         let pool = pool.clone();
         let transcript_clone = transcript.clone();
-        let translated_clone = translated.clone();
-        let source_lang_clone = source_lang.clone();
+        let translated_clone = translation.translated.clone();
+        let source_lang_clone = translation.source_lang.clone();
         let sender_user_id = body.user_id.clone();
         let sender_display_name = body.username.clone().unwrap_or_default();
 
@@ -191,8 +187,8 @@ pub async fn transcribe_live(
             {
                 warn!(error = %e, "failed to save live history");
             }
-            if let Some(uid) = sender_user_id {
-                if let Err(e) = update_speaker(
+            if let Some(uid) = sender_user_id
+                && let Err(e) = update_speaker(
                     &pool,
                     &channel_id,
                     &uid,
@@ -200,9 +196,8 @@ pub async fn transcribe_live(
                     &source_lang_clone,
                 )
                 .await
-                {
-                    warn!(error = %e, "failed to update live speaker");
-                }
+            {
+                warn!(error = %e, "failed to update live speaker");
             }
         });
     }
@@ -211,9 +206,9 @@ pub async fn transcribe_live(
         StatusCode::OK,
         Json(TranscribeLiveResponse {
             transcript,
-            translated,
-            source_lang,
-            target_lang,
+            translated: translation.translated,
+            source_lang: translation.source_lang,
+            target_lang: translation.target_lang,
         }),
     ))
 }

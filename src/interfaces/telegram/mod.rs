@@ -4,6 +4,8 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use serde_json::{Value, json};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::time::timeout;
 use tracing::{info, warn};
 
 use crate::{
@@ -17,18 +19,20 @@ use crate::{
             verify_webhook_secret,
         },
         translation::{
-            get_history, get_speakers, prompt::build_messages, push_history, update_speaker,
+            HistoryEntry, Speaker, get_history, get_speakers, prompt::build_messages, push_history,
+            update_speaker,
         },
     },
     interfaces::http::{
         ai::AppErrorResponse,
         transcribe::{call_whisper, text_to_ogg_voice},
-        translate::{ModelSlot, call_with_fallback, parse_translation_response},
+        translate::{ModelSlot, call_translation_with_fallback},
     },
 };
 
 const LANG_A: &str = "es";
 const LANG_B: &str = "ru";
+const TELEGRAM_DB_CONTEXT_TIMEOUT: Duration = Duration::from_millis(750);
 
 pub async fn telegram_webhook(
     State(state): State<AppState>,
@@ -82,6 +86,14 @@ async fn process_inbound_message(
     state: AppState,
     inbound: crate::core::telegram::models::InboundTelegramMessage,
 ) -> Result<(), AppError> {
+    let started_at = Instant::now();
+    info!(
+        chat_id = inbound.chat_id,
+        message_id = inbound.message_id,
+        update_age_secs = telegram_update_age_secs(inbound.message_date),
+        "Telegram update received"
+    );
+
     let token = state
         .config
         .telegram_bot_token
@@ -109,11 +121,24 @@ async fn process_inbound_message(
                     format_compact_translation(&translated.target_lang, &translated.translated),
                 ))
                 .await?;
+            info!(
+                chat_id = inbound.chat_id,
+                message_id = inbound.message_id,
+                total_ms = started_at.elapsed().as_millis(),
+                "Telegram text message processed"
+            );
         }
         InboundTelegramContent::Voice { file_id, mime_type } => {
+            let voice_started_at = Instant::now();
             let audio = telegram.download_file_by_id(&file_id).await?;
-            let transcript =
-                transcribe_telegram_audio(&state, &context_id, &audio, mime_type).await?;
+            info!(
+                chat_id = inbound.chat_id,
+                message_id = inbound.message_id,
+                download_ms = voice_started_at.elapsed().as_millis(),
+                bytes = audio.len(),
+                "Telegram voice downloaded"
+            );
+            let transcript = transcribe_telegram_audio(&state, &audio, mime_type).await?;
             let translated = translate_text_for_telegram(
                 &state,
                 &context_id,
@@ -141,10 +166,15 @@ async fn process_inbound_message(
                     .send_voice_reply(inbound.chat_id, inbound.message_id, ogg, duration_secs)
                     .await?;
             }
+            info!(
+                chat_id = inbound.chat_id,
+                message_id = inbound.message_id,
+                total_ms = started_at.elapsed().as_millis(),
+                "Telegram voice message processed"
+            );
         }
     }
 
-    info!(chat_id = inbound.chat_id, "Telegram message processed");
     Ok(())
 }
 
@@ -190,13 +220,15 @@ async fn translate_text_for_telegram(
         .map(|k| k.expose_secret().to_owned())
         .unwrap_or_else(|| api_key.clone());
 
-    let (history, speakers) = if let Some(pool) = state.db.as_ref() {
-        let h = get_history(pool, context_id).await.unwrap_or_default();
-        let s = get_speakers(pool, context_id).await.unwrap_or_default();
-        (h, s)
-    } else {
-        (vec![], vec![])
-    };
+    let db_started_at = Instant::now();
+    let (history, speakers) = load_translation_context(state, context_id).await;
+    info!(
+        context_id = %context_id,
+        db_context_ms = db_started_at.elapsed().as_millis(),
+        history_count = history.len(),
+        speaker_count = speakers.len(),
+        "Telegram translation context loaded"
+    );
 
     let messages = build_messages(
         text,
@@ -218,7 +250,7 @@ async fn translate_text_for_telegram(
             api_key: &fallback2_api_key,
         });
 
-    let (translated_raw, _model_used) = call_with_fallback(
+    let (translation, _model_used) = call_translation_with_fallback(
         &state.config.translation_model,
         state.config.translation_fallback_model.as_deref(),
         &state.config.translation_base_url,
@@ -227,32 +259,94 @@ async fn translate_text_for_telegram(
         &fallback_api_key,
         fallback2.as_ref(),
         &messages,
+        text,
+        LANG_A,
+        LANG_B,
     )
     .await?;
-    let (translated, source_lang, target_lang) =
-        parse_translation_response(&translated_raw, text, LANG_A, LANG_B);
 
     if let Some(pool) = state.db.as_ref() {
-        push_history(pool, context_id, text, &translated).await?;
-        update_speaker(
-            pool,
-            context_id,
-            &user_id.to_string(),
-            display_name,
-            &source_lang,
-        )
-        .await?;
+        let pool = pool.clone();
+        let context_id = context_id.to_owned();
+        let text = text.to_owned();
+        let translated_for_history = translation.translated.clone();
+        let source_lang = translation.source_lang.clone();
+        let user_id = user_id.to_string();
+        let display_name = display_name.to_owned();
+
+        tokio::spawn(async move {
+            let history_started_at = Instant::now();
+            if let Err(error) =
+                push_history(&pool, &context_id, &text, &translated_for_history).await
+            {
+                warn!(error = %error, context_id = %context_id, "failed to save Telegram translation history");
+                return;
+            }
+            if let Err(error) =
+                update_speaker(&pool, &context_id, &user_id, &display_name, &source_lang).await
+            {
+                warn!(error = %error, context_id = %context_id, "failed to update Telegram speaker");
+                return;
+            }
+            info!(
+                context_id = %context_id,
+                db_history_ms = history_started_at.elapsed().as_millis(),
+                "Telegram translation history saved"
+            );
+        });
     }
 
     Ok(TelegramTranslation {
-        translated,
-        target_lang,
+        translated: translation.translated,
+        target_lang: translation.target_lang,
     })
+}
+
+async fn load_translation_context(
+    state: &AppState,
+    context_id: &str,
+) -> (Vec<HistoryEntry>, Vec<Speaker>) {
+    let Some(pool) = state.db.as_ref() else {
+        return (vec![], vec![]);
+    };
+
+    match timeout(TELEGRAM_DB_CONTEXT_TIMEOUT, async {
+        let history = get_history(pool, context_id).await.unwrap_or_else(|error| {
+            warn!(error = %error, context_id = %context_id, "failed to load Telegram translation history");
+            vec![]
+        });
+        let speakers = get_speakers(pool, context_id).await.unwrap_or_else(|error| {
+            warn!(error = %error, context_id = %context_id, "failed to load Telegram speakers");
+            vec![]
+        });
+        (history, speakers)
+    })
+    .await
+    {
+        Ok(context) => context,
+        Err(_) => {
+            warn!(
+                context_id = %context_id,
+                timeout_ms = TELEGRAM_DB_CONTEXT_TIMEOUT.as_millis(),
+                "timed out loading Telegram translation context; translating without history"
+            );
+            (vec![], vec![])
+        }
+    }
+}
+
+fn telegram_update_age_secs(message_date: Option<i64>) -> Option<u64> {
+    let message_date = message_date?;
+    if message_date < 0 {
+        return None;
+    }
+
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    Some(now.saturating_sub(message_date as u64))
 }
 
 async fn transcribe_telegram_audio(
     state: &AppState,
-    context_id: &str,
     audio: &[u8],
     mime_type: Option<String>,
 ) -> Result<String, AppError> {
@@ -265,22 +359,12 @@ async fn transcribe_telegram_audio(
         .expose_secret()
         .to_owned();
 
-    let lang_hint = if let Some(pool) = state.db.as_ref() {
-        get_speakers(pool, context_id)
-            .await
-            .unwrap_or_default()
-            .first()
-            .map(|speaker| speaker.lang.clone())
-    } else {
-        None
-    };
-
     call_whisper(
         &api_key,
         &state.config.translation_base_url,
         audio,
         mime_type.as_deref().unwrap_or("audio/ogg"),
-        lang_hint.as_deref(),
+        None,
     )
     .await
 }

@@ -30,6 +30,7 @@ fn telegram_text_update_extracts_group_message() {
 
     assert_eq!(inbound.chat_id, -1001234567890);
     assert_eq!(inbound.message_id, 77);
+    assert_eq!(inbound.message_date, Some(1760000000));
     assert_eq!(inbound.user_id, 10);
     assert_eq!(inbound.display_name, "marlon");
     assert_eq!(
