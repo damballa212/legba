@@ -69,7 +69,7 @@ pub async fn call_translation_with_fallback(
 ) -> Result<(ParsedTranslation, String), AppError> {
     let mut errors: Vec<String> = Vec::new();
 
-    match call_model(model, base_url, api_key, messages).await {
+    match call_translation_model(model, base_url, api_key, messages).await {
         Ok(raw) => match parse_and_validate_translation_response(&raw, input, lang_a, lang_b) {
             Ok(parsed) => return Ok((parsed, model.to_owned())),
             Err(error) => {
@@ -84,7 +84,7 @@ pub async fn call_translation_with_fallback(
     }
 
     if let Some(fb) = fallback_model {
-        match call_model(fb, fallback_base_url, fallback_api_key, messages).await {
+        match call_translation_model(fb, fallback_base_url, fallback_api_key, messages).await {
             Ok(raw) => match parse_and_validate_translation_response(&raw, input, lang_a, lang_b) {
                 Ok(parsed) => return Ok((parsed, fb.to_owned())),
                 Err(error) => {
@@ -100,7 +100,7 @@ pub async fn call_translation_with_fallback(
     }
 
     if let Some(fb2) = fallback2 {
-        match call_model(fb2.model, fb2.base_url, fb2.api_key, messages).await {
+        match call_translation_model(fb2.model, fb2.base_url, fb2.api_key, messages).await {
             Ok(raw) => {
                 let parsed = parse_and_validate_translation_response(&raw, input, lang_a, lang_b)
                     .map_err(|error| {
@@ -170,6 +170,151 @@ fn to_reasoning_messages(messages: &[Value]) -> Vec<Value> {
             }
         })
         .collect()
+}
+
+fn translation_json_schema() -> Value {
+    serde_json::json!({
+        "type": "json_schema",
+        "json_schema": {
+            "name": "translation",
+            "strict": true,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "translated": { "type": "string", "description": "The translated text" },
+                    "source_lang": { "type": "string", "description": "Detected ISO 639-1 source language code" }
+                },
+                "required": ["translated", "source_lang"],
+                "additionalProperties": false
+            }
+        }
+    })
+}
+
+fn gemini_translation_schema() -> Value {
+    serde_json::json!({
+        "type": "OBJECT",
+        "properties": {
+            "translated": { "type": "STRING" },
+            "source_lang": { "type": "STRING" }
+        },
+        "required": ["translated", "source_lang"]
+    })
+}
+
+async fn call_translation_model(
+    model: &str,
+    base_url: &str,
+    api_key: &str,
+    messages: &[serde_json::Value],
+) -> Result<String, AppError> {
+    if is_gemini_model(model) {
+        return call_gemini_translation(model, api_key, messages).await;
+    }
+
+    let payload = if is_reasoning_model(model) {
+        serde_json::json!({
+            "model": model,
+            "messages": to_reasoning_messages(messages),
+            "max_completion_tokens": 2000,
+            "reasoning_effort": "low",
+            "response_format": translation_json_schema(),
+        })
+    } else {
+        serde_json::json!({
+            "model": model,
+            "messages": messages,
+            "max_tokens": 400,
+            "temperature": 0.1,
+            "response_format": translation_json_schema(),
+        })
+    };
+
+    let timeout_secs = if is_reasoning_model(model) { 8 } else { 5 };
+    let url = format!("{}/chat/completions", base_url);
+    let t0 = Instant::now();
+    let response = Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| AppError::Discord(e.to_string()))?
+        .post(&url)
+        .header("Authorization", format!("Bearer {api_key}"))
+        .header("Content-Type", "application/json")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| {
+            warn!(model = %model, elapsed_ms = t0.elapsed().as_millis(), error = %e, "translation API call failed/timeout");
+            AppError::Discord(e.to_string())
+        })?;
+    info!(model = %model, api_ms = t0.elapsed().as_millis(), "translation API response received");
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(AppError::Discord(format!(
+            "Translation API {status}: {body}"
+        )));
+    }
+
+    let raw: Value = response.json().await?;
+    raw["choices"][0]["message"]["content"]
+        .as_str()
+        .map(|s| s.trim().to_owned())
+        .ok_or_else(|| AppError::Discord("Empty translation response".to_owned()))
+}
+
+async fn call_gemini_translation(
+    model: &str,
+    api_key: &str,
+    messages: &[Value],
+) -> Result<String, AppError> {
+    let (system_text, contents) = to_gemini_contents(messages);
+
+    let payload = serde_json::json!({
+        "system_instruction": {"parts": [{"text": system_text}]},
+        "contents": contents,
+        "generationConfig": {
+            "maxOutputTokens": 400,
+            "temperature": 0.1,
+            "responseMimeType": "application/json",
+            "responseSchema": gemini_translation_schema(),
+            "thinkingConfig": {"thinkingBudget": 0}
+        }
+    });
+
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
+        model, api_key
+    );
+
+    let t0 = Instant::now();
+    let response = Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| AppError::Discord(e.to_string()))?
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| {
+            warn!(model = %model, elapsed_ms = t0.elapsed().as_millis(), error = %e, "Gemini translation API failed/timeout");
+            AppError::Discord(e.to_string())
+        })?;
+    info!(model = %model, api_ms = t0.elapsed().as_millis(), "Gemini translation API response received");
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(AppError::Discord(format!("Gemini API {status}: {body}")));
+    }
+
+    let raw: Value = response.json().await?;
+    raw["candidates"][0]["content"]["parts"][0]["text"]
+        .as_str()
+        .map(|s| s.trim().to_owned())
+        .ok_or_else(|| AppError::Discord("Empty Gemini response".to_owned()))
 }
 
 pub async fn call_model(
