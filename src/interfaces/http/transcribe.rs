@@ -14,8 +14,8 @@ use crate::{
     core::{
         errors::AppError,
         translation::{
-            ModelSlot, call_translation_with_fallback, get_history, get_speakers,
-            prompt::build_messages, push_history, update_speaker,
+            TranslationPlatform, TranslationSourceType,
+            service::{self, validate_langs},
         },
     },
     interfaces::http::ai::AppErrorResponse,
@@ -46,9 +46,6 @@ pub struct TranscribeResponse {
 }
 
 /// POST /guilds/{guild_id}/transcribe
-///
-/// Downloads audio, transcribes with Whisper, translates with existing pipeline.
-/// TTS + Discord voice message post happen in a background task.
 #[instrument(skip(state), name = "http.transcribe")]
 pub async fn transcribe(
     State(state): State<AppState>,
@@ -70,15 +67,14 @@ pub async fn transcribe(
         .expose_secret()
         .to_owned();
 
-    let lang_a = body.lang_a.to_lowercase();
-    let lang_b = body.lang_b.to_lowercase();
-    let extra_langs: Vec<String> = body.extra_langs.iter().map(|l| l.to_lowercase()).collect();
+    let (lang_a, lang_b, extra_langs) =
+        validate_langs(&body.lang_a, &body.lang_b, &body.extra_langs).map_err(AppErrorResponse)?;
+
     let channel_id = body
         .channel_id
         .clone()
         .unwrap_or_else(|| "unknown".to_owned());
 
-    // 1. Download audio from Discord CDN
     let audio_bytes = Client::new()
         .get(&body.audio_url)
         .send()
@@ -94,17 +90,6 @@ pub async fn transcribe(
 
     info!(bytes = audio_bytes.len(), mime = %body.mime_type, "transcribing audio");
 
-    // 2. Look up speaker info for translation context.
-    let (history, speakers) = if let Some(pool) = state.db.as_ref() {
-        let h = get_history(pool, &channel_id).await.unwrap_or_default();
-        let s = get_speakers(pool, &channel_id).await.unwrap_or_default();
-        (h, s)
-    } else {
-        (vec![], vec![])
-    };
-
-    // 3. Transcribe with Whisper. Do not constrain language: users practice
-    // speaking the other language in these channels.
     let transcript = call_whisper(
         &api_key,
         &state.config.translation_base_url,
@@ -123,81 +108,43 @@ pub async fn transcribe(
 
     info!(transcript = %transcript, "whisper transcription complete");
 
-    // 4. Translate using existing pipeline
+    let req = service::TranslationRequest {
+        text: transcript.clone(),
+        lang_a,
+        lang_b,
+        extra_langs,
+        channel_id: channel_id.clone(),
+        user_id: body.user_id.clone(),
+        display_name: body.username.clone(),
+        message_id: body.message_id.clone(),
+        platform: TranslationPlatform::Discord,
+        source_type: TranslationSourceType::Voice,
+        db_context_timeout: None,
+    };
 
-    let messages = build_messages(
-        &transcript,
-        &lang_a,
-        &lang_b,
-        &extra_langs,
-        &history,
-        &speakers,
-        body.user_id.as_deref(),
-        body.username.as_deref(),
-    );
+    let result = service::translate(&state.config, state.db.as_ref(), &req)
+        .await
+        .map_err(AppErrorResponse)?;
 
-    let fallback_api_key = state
-        .config
-        .translation_fallback_api_key
-        .as_ref()
-        .or(state.config.openai_api_key.as_ref())
-        .map(|k| k.expose_secret().to_owned())
-        .unwrap_or_else(|| api_key.clone());
-
-    let fallback2_api_key = state
-        .config
-        .translation_fallback2_api_key
-        .as_ref()
-        .or(state.config.openai_api_key.as_ref())
-        .map(|k| k.expose_secret().to_owned())
-        .unwrap_or_else(|| api_key.clone());
-
-    let fallback2 = state
-        .config
-        .translation_fallback2_model
-        .as_deref()
-        .map(|m| ModelSlot {
-            model: m,
-            base_url: &state.config.translation_fallback2_base_url,
-            api_key: &fallback2_api_key,
-        });
-
-    let (translation, model_used) = call_translation_with_fallback(
-        &state.config.translation_model,
-        state.config.translation_fallback_model.as_deref(),
-        &state.config.translation_base_url,
-        &api_key,
-        &state.config.translation_fallback_base_url,
-        &fallback_api_key,
-        fallback2.as_ref(),
-        &messages,
-        &transcript,
-        &lang_a,
-        &lang_b,
-    )
-    .await
-    .map_err(AppErrorResponse)?;
-
-    if translation.translated.is_empty() {
+    if result.translated.is_empty() {
         return Err(AppErrorResponse(AppError::Discord(
             "Translation returned empty response".to_owned(),
         )));
     }
 
     info!(
-        source = %translation.source_lang,
-        target = %translation.target_lang,
-        model = %model_used,
+        source = %result.source_lang,
+        target = %result.target_lang,
+        model = %result.model_used,
         "transcription+translation complete — spawning TTS task"
     );
 
-    // 5. Background: TTS + post to Discord
     let bot_token = state.config.discord_bot_token.expose_secret().to_owned();
-    let tts_api_key = api_key.clone();
+    let tts_api_key = api_key;
     let tts_base_url = state.config.translation_base_url.clone();
-    let translated_for_tts = translation.translated.clone();
-    let target_lang_for_tts = translation.target_lang.clone();
-    let channel_id_for_tts = channel_id.clone();
+    let translated_for_tts = result.translated.clone();
+    let target_lang_for_tts = result.target_lang.clone();
+    let channel_id_for_tts = channel_id;
     let message_id_for_tts = body.message_id.clone();
 
     tokio::spawn(async move {
@@ -217,52 +164,19 @@ pub async fn transcribe(
         }
     });
 
-    // 6. Persist history
-    if let Some(pool) = state.db.as_ref() {
-        let pool = pool.clone();
-        let transcript_clone = transcript.clone();
-        let translated_clone = translation.translated.clone();
-        let source_lang_clone = translation.source_lang.clone();
-        let sender_user_id = body.user_id.clone();
-        let sender_display_name = body.username.clone().unwrap_or_default();
-
-        tokio::spawn(async move {
-            if let Err(e) =
-                push_history(&pool, &channel_id, &transcript_clone, &translated_clone).await
-            {
-                warn!(error = %e, "failed to save transcription history");
-            }
-            if let Some(uid) = sender_user_id
-                && let Err(e) = update_speaker(
-                    &pool,
-                    &channel_id,
-                    &uid,
-                    &sender_display_name,
-                    &source_lang_clone,
-                )
-                .await
-            {
-                warn!(error = %e, "failed to update speaker from audio");
-            }
-        });
-    }
-
     Ok((
         StatusCode::OK,
         Json(TranscribeResponse {
             transcript,
-            translated: translation.translated,
-            source_lang: translation.source_lang,
-            target_lang: translation.target_lang,
+            translated: result.translated,
+            source_lang: result.source_lang,
+            target_lang: result.target_lang,
         }),
     ))
 }
 
 // ── Whisper transcription ────────────────────────────────────────────────────
 
-/// Transcribes audio using OpenAI Whisper.
-/// `lang_hint` is an ISO-639-1 code (e.g. "es", "ja") that constrains
-/// Whisper's language detection — prevents hallucinations on short clips.
 pub(crate) async fn call_whisper(
     api_key: &str,
     base_url: &str,
@@ -349,7 +263,6 @@ pub(crate) async fn text_to_ogg_voice(
     pcm_to_ogg_opus(&pcm, 24_000).await
 }
 
-/// Calls OpenAI TTS API and returns raw PCM (24 kHz, 16-bit, mono, LE).
 async fn call_openai_tts(
     api_key: &str,
     base_url: &str,
@@ -454,8 +367,6 @@ async fn post_voice_message(
 
 // ── Audio processing ────────────────────────────────────────────────────────
 
-/// Converts raw PCM → OGG/Opus via ffmpeg.
-/// Returns (ogg_bytes, waveform_256_bytes, duration_secs).
 async fn pcm_to_ogg_opus(
     pcm: &[u8],
     sample_rate: u32,

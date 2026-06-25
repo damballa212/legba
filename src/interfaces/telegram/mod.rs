@@ -5,8 +5,9 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::time::timeout;
 use tracing::{info, warn};
+
+const TELEGRAM_DB_CONTEXT_TIMEOUT: Duration = Duration::from_millis(750);
 
 use crate::{
     app::AppState,
@@ -19,8 +20,8 @@ use crate::{
             verify_webhook_secret,
         },
         translation::{
-            HistoryEntry, ModelSlot, Speaker, call_translation_with_fallback, get_history,
-            get_speakers, prompt::build_messages, push_history, update_speaker,
+            TranslationPlatform, TranslationSourceType,
+            service::{self, TranslationResult},
         },
     },
     interfaces::http::{
@@ -31,7 +32,6 @@ use crate::{
 
 const LANG_A: &str = "es";
 const LANG_B: &str = "ru";
-const TELEGRAM_DB_CONTEXT_TIMEOUT: Duration = Duration::from_millis(750);
 
 pub async fn telegram_webhook(
     State(state): State<AppState>,
@@ -105,7 +105,7 @@ async fn process_inbound_message(
 
     match inbound.content {
         InboundTelegramContent::Text(text) => {
-            let translated = translate_text_for_telegram(
+            let result = translate_text_for_telegram(
                 &state,
                 &context_id,
                 &text,
@@ -117,7 +117,7 @@ async fn process_inbound_message(
                 .send_message(TelegramSendMessageRequest::translation_reply(
                     inbound.chat_id,
                     inbound.message_id,
-                    format_compact_translation(&translated.target_lang, &translated.translated),
+                    format_compact_translation(&result.target_lang, &result.translated),
                 ))
                 .await?;
             info!(
@@ -138,7 +138,7 @@ async fn process_inbound_message(
                 "Telegram voice downloaded"
             );
             let transcript = transcribe_telegram_audio(&state, &audio, mime_type).await?;
-            let translated = translate_text_for_telegram(
+            let result = translate_text_for_telegram(
                 &state,
                 &context_id,
                 &transcript,
@@ -149,7 +149,7 @@ async fn process_inbound_message(
             let text_reply = format!(
                 "🎙️ {}\n{}",
                 transcript,
-                format_compact_translation(&translated.target_lang, &translated.translated)
+                format_compact_translation(&result.target_lang, &result.translated)
             );
             telegram
                 .send_message(TelegramSendMessageRequest::translation_reply(
@@ -159,7 +159,7 @@ async fn process_inbound_message(
                 ))
                 .await?;
 
-            if let Ok((ogg, _waveform, duration)) = translated_voice(&state, &translated).await {
+            if let Ok((ogg, _waveform, duration)) = translated_voice(&state, &result).await {
                 let duration_secs = duration.ceil().max(1.0) as i64;
                 telegram
                     .send_voice_reply(inbound.chat_id, inbound.message_id, ogg, duration_secs)
@@ -177,161 +177,28 @@ async fn process_inbound_message(
     Ok(())
 }
 
-struct TelegramTranslation {
-    translated: String,
-    target_lang: String,
-}
-
 async fn translate_text_for_telegram(
     state: &AppState,
     context_id: &str,
     text: &str,
     user_id: i64,
     display_name: &str,
-) -> Result<TelegramTranslation, AppError> {
-    if !state.config.ai_enabled {
-        return Err(AppError::Config(
-            "AI features are not enabled. Set AI_ENABLED=true".to_owned(),
-        ));
-    }
-
-    let api_key = state
-        .config
-        .translation_api_key
-        .as_ref()
-        .or(state.config.openai_api_key.as_ref())
-        .ok_or_else(|| AppError::Config("No API key configured for translation".to_owned()))?
-        .expose_secret()
-        .to_owned();
-
-    let fallback_api_key = state
-        .config
-        .translation_fallback_api_key
-        .as_ref()
-        .or(state.config.openai_api_key.as_ref())
-        .map(|k| k.expose_secret().to_owned())
-        .unwrap_or_else(|| api_key.clone());
-    let fallback2_api_key = state
-        .config
-        .translation_fallback2_api_key
-        .as_ref()
-        .or(state.config.openai_api_key.as_ref())
-        .map(|k| k.expose_secret().to_owned())
-        .unwrap_or_else(|| api_key.clone());
-
-    let db_started_at = Instant::now();
-    let (history, speakers) = load_translation_context(state, context_id).await;
-    info!(
-        context_id = %context_id,
-        db_context_ms = db_started_at.elapsed().as_millis(),
-        history_count = history.len(),
-        speaker_count = speakers.len(),
-        "Telegram translation context loaded"
-    );
-
-    let messages = build_messages(
-        text,
-        LANG_A,
-        LANG_B,
-        &[],
-        &history,
-        &speakers,
-        Some(&user_id.to_string()),
-        Some(display_name),
-    );
-    let fallback2 = state
-        .config
-        .translation_fallback2_model
-        .as_deref()
-        .map(|m| ModelSlot {
-            model: m,
-            base_url: &state.config.translation_fallback2_base_url,
-            api_key: &fallback2_api_key,
-        });
-
-    let (translation, _model_used) = call_translation_with_fallback(
-        &state.config.translation_model,
-        state.config.translation_fallback_model.as_deref(),
-        &state.config.translation_base_url,
-        &api_key,
-        &state.config.translation_fallback_base_url,
-        &fallback_api_key,
-        fallback2.as_ref(),
-        &messages,
-        text,
-        LANG_A,
-        LANG_B,
-    )
-    .await?;
-
-    if let Some(pool) = state.db.as_ref() {
-        let pool = pool.clone();
-        let context_id = context_id.to_owned();
-        let text = text.to_owned();
-        let translated_for_history = translation.translated.clone();
-        let source_lang = translation.source_lang.clone();
-        let user_id = user_id.to_string();
-        let display_name = display_name.to_owned();
-
-        tokio::spawn(async move {
-            let history_started_at = Instant::now();
-            if let Err(error) =
-                push_history(&pool, &context_id, &text, &translated_for_history).await
-            {
-                warn!(error = %error, context_id = %context_id, "failed to save Telegram translation history");
-                return;
-            }
-            if let Err(error) =
-                update_speaker(&pool, &context_id, &user_id, &display_name, &source_lang).await
-            {
-                warn!(error = %error, context_id = %context_id, "failed to update Telegram speaker");
-                return;
-            }
-            info!(
-                context_id = %context_id,
-                db_history_ms = history_started_at.elapsed().as_millis(),
-                "Telegram translation history saved"
-            );
-        });
-    }
-
-    Ok(TelegramTranslation {
-        translated: translation.translated,
-        target_lang: translation.target_lang,
-    })
-}
-
-async fn load_translation_context(
-    state: &AppState,
-    context_id: &str,
-) -> (Vec<HistoryEntry>, Vec<Speaker>) {
-    let Some(pool) = state.db.as_ref() else {
-        return (vec![], vec![]);
+) -> Result<TranslationResult, AppError> {
+    let req = service::TranslationRequest {
+        text: text.to_owned(),
+        lang_a: LANG_A.to_owned(),
+        lang_b: LANG_B.to_owned(),
+        extra_langs: vec![],
+        channel_id: context_id.to_owned(),
+        user_id: Some(user_id.to_string()),
+        display_name: Some(display_name.to_owned()),
+        message_id: None,
+        platform: TranslationPlatform::Telegram,
+        source_type: TranslationSourceType::Text,
+        db_context_timeout: Some(TELEGRAM_DB_CONTEXT_TIMEOUT),
     };
 
-    match timeout(TELEGRAM_DB_CONTEXT_TIMEOUT, async {
-        let history = get_history(pool, context_id).await.unwrap_or_else(|error| {
-            warn!(error = %error, context_id = %context_id, "failed to load Telegram translation history");
-            vec![]
-        });
-        let speakers = get_speakers(pool, context_id).await.unwrap_or_else(|error| {
-            warn!(error = %error, context_id = %context_id, "failed to load Telegram speakers");
-            vec![]
-        });
-        (history, speakers)
-    })
-    .await
-    {
-        Ok(context) => context,
-        Err(_) => {
-            warn!(
-                context_id = %context_id,
-                timeout_ms = TELEGRAM_DB_CONTEXT_TIMEOUT.as_millis(),
-                "timed out loading Telegram translation context; translating without history"
-            );
-            (vec![], vec![])
-        }
-    }
+    service::translate(&state.config, state.db.as_ref(), &req).await
 }
 
 fn telegram_update_age_secs(message_date: Option<i64>) -> Option<u64> {
@@ -370,7 +237,7 @@ async fn transcribe_telegram_audio(
 
 async fn translated_voice(
     state: &AppState,
-    translated: &TelegramTranslation,
+    result: &TranslationResult,
 ) -> Result<(Vec<u8>, Vec<u8>, f32), AppError> {
     let api_key = state
         .config
@@ -384,8 +251,8 @@ async fn translated_voice(
     text_to_ogg_voice(
         &api_key,
         &state.config.translation_base_url,
-        &translated.translated,
-        &translated.target_lang,
+        &result.translated,
+        &result.target_lang,
     )
     .await
 }
