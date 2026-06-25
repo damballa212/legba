@@ -281,7 +281,8 @@ fn detect_langs_by_chars(
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_supported_lang, parse_translation_response, validate_translation_result,
+        is_unambiguous_lang, normalize_supported_lang, parse_translation_response,
+        validate_translation_result,
     };
 
     #[test]
@@ -371,5 +372,63 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn validation_rejects_spanish_output_when_target_is_russian() {
+        let result = validate_translation_result(
+            "Hola como estas",
+            "Hola como estas",
+            "es",
+            "es",
+            "es",
+            "ru",
+        );
+        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .contains("source and target languages are identical")
+        );
+    }
+
+    #[test]
+    fn validation_rejects_spanish_output_when_target_is_japanese() {
+        let result = validate_translation_result(
+            "Me imagino jajajaja",
+            "Jaja sí me lo imagino también",
+            "es",
+            "es",
+            "es",
+            "ja",
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn is_unambiguous_lang_detects_japanese() {
+        assert!(is_unambiguous_lang("大丈夫！わかるよ"));
+    }
+
+    #[test]
+    fn is_unambiguous_lang_detects_cyrillic() {
+        assert!(is_unambiguous_lang("Хаха да ладно, забудем"));
+    }
+
+    #[test]
+    fn is_unambiguous_lang_detects_latin() {
+        assert!(is_unambiguous_lang("Hola como estas hermano"));
+    }
+
+    #[test]
+    fn is_unambiguous_lang_rejects_short_ambiguous_text() {
+        assert!(!is_unambiguous_lang("ok"));
+        assert!(!is_unambiguous_lang("lol"));
+        assert!(!is_unambiguous_lang("😂"));
+    }
+
+    #[test]
+    fn is_unambiguous_lang_rejects_mixed_scripts() {
+        assert!(!is_unambiguous_lang("Hello Привет"));
     }
 }

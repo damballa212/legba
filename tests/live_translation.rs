@@ -115,6 +115,33 @@ async fn live_translation_matrix_validates_target_language() {
             username: "Marlon Pernia",
             expected_target: "es",
         },
+        LiveCase {
+            name: "japanese_speaker_practicing_spanish_translates_back_to_japanese",
+            input: "Sí, me gusta mucho esa canción",
+            lang_a: "es",
+            lang_b: "ja",
+            user_id: "ja-speaker",
+            username: "かずき",
+            expected_target: "ja",
+        },
+        LiveCase {
+            name: "venezuelan_slang_to_russian",
+            input: "coño marico esa vaina está arrecha de pinga",
+            lang_a: "es",
+            lang_b: "ru",
+            user_id: "marlon",
+            username: "Marlon Pernia",
+            expected_target: "ru",
+        },
+        LiveCase {
+            name: "venezuelan_slang_to_japanese",
+            input: "njd chamo qué ladilla esa berrada",
+            lang_a: "es",
+            lang_b: "ja",
+            user_id: "marlon",
+            username: "Marlon Pernia",
+            expected_target: "ja",
+        },
     ];
 
     for case in cases {

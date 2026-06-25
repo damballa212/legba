@@ -1,6 +1,6 @@
 use discord_ai_admin::core::translation::{
     TranslationEvent, TranslationEventRepository, TranslationPlatform, TranslationSourceType,
-    TranslationValidationStatus,
+    TranslationValidationStatus, get_speakers, update_speaker,
 };
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
@@ -136,4 +136,36 @@ async fn translation_event_repository_round_trips_recent_events() {
     assert_eq!(events[0].channel_id, channel_id);
     assert_eq!(events[0].output_text, event.output_text);
     assert_eq!(events[0].fallback_chain, event.fallback_chain);
+}
+
+#[tokio::test]
+async fn update_speaker_preserves_existing_home_language() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping update_speaker test: DATABASE_URL unavailable");
+        return;
+    };
+
+    let channel_id = format!("speaker-preserve-test-{}", Uuid::new_v4());
+
+    // First call: set home language to "es"
+    update_speaker(&pool, &channel_id, "user-1", "Marlon", "es")
+        .await
+        .unwrap();
+
+    let speakers = get_speakers(&pool, &channel_id).await.unwrap();
+    assert_eq!(speakers.len(), 1);
+    assert_eq!(speakers[0].lang, "es");
+
+    // Second call: user writes in Russian (practicing), but home lang should stay "es"
+    update_speaker(&pool, &channel_id, "user-1", "Marlon", "ru")
+        .await
+        .unwrap();
+
+    let speakers = get_speakers(&pool, &channel_id).await.unwrap();
+    assert_eq!(speakers.len(), 1);
+    assert_eq!(
+        speakers[0].lang, "es",
+        "home language should be preserved on conflict, not overwritten to 'ru'"
+    );
+    assert_eq!(speakers[0].display_name, "Marlon");
 }
