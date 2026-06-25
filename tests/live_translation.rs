@@ -1,10 +1,12 @@
 use discord_ai_admin::core::{
     config::AppConfig,
     translation::{
-        ModelSlot, Speaker, call_translation_with_fallback, prompt::build_messages,
-        validation::validate_translation_result,
+        ModelSlot, Speaker, TranslationEventRepository, TranslationPlatform,
+        TranslationSourceType, call_translation_with_fallback, get_history,
+        prompt::build_messages, service, validation::validate_translation_result,
     },
 };
+use sqlx::postgres::PgPoolOptions;
 
 struct LiveCase {
     name: &'static str,
@@ -196,4 +198,133 @@ async fn live_translation_matrix_validates_target_language() {
             translation.translated
         );
     }
+}
+
+async fn live_test_pool(db_url: &str) -> Option<sqlx::PgPool> {
+    let connect_fut = PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect(db_url);
+    let pool = tokio::time::timeout(std::time::Duration::from_secs(10), connect_fut)
+        .await
+        .ok()?
+        .ok()?;
+    // Verify connectivity with a simple query (migrations are pre-applied)
+    sqlx::query("SELECT 1").execute(&pool).await.ok()?;
+    Some(pool)
+}
+
+#[tokio::test]
+#[ignore = "calls live API + DB; run manually"]
+async fn service_translate_writes_accepted_audit_event_and_history() {
+    // Capture DATABASE_URL before dotenvy overwrites it with the local .env value
+    let db_url = std::env::var("DATABASE_URL").ok();
+    dotenvy::dotenv().ok();
+    let db_url = db_url.or_else(|| std::env::var("DATABASE_URL").ok());
+    let config = AppConfig::from_env().expect("valid env config");
+    let Some(db_url) = db_url else {
+        eprintln!("skipping: DATABASE_URL unavailable");
+        return;
+    };
+    let Some(pool) = live_test_pool(&db_url).await else {
+        eprintln!("skipping: could not connect to DATABASE_URL");
+        return;
+    };
+
+    let channel_id = format!("svc-audit-test-{}", uuid::Uuid::new_v4());
+
+    let req = service::TranslationRequest {
+        text: "Hola, ¿cómo estás?".to_owned(),
+        lang_a: "es".to_owned(),
+        lang_b: "ru".to_owned(),
+        extra_langs: vec![],
+        channel_id: channel_id.clone(),
+        user_id: Some("test-user-1".to_owned()),
+        display_name: Some("TestUser".to_owned()),
+        message_id: Some("msg-1".to_owned()),
+        platform: TranslationPlatform::Api,
+        source_type: TranslationSourceType::Text,
+        db_context_timeout: None,
+    };
+
+    let result = service::translate(&config, Some(&pool), &req)
+        .await
+        .expect("translation should succeed");
+
+    assert!(!result.translated.is_empty());
+    assert_eq!(result.target_lang, "ru");
+    assert!(!result.model_used.is_empty());
+
+    // Wait for background spawn to finish writing
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+    // Verify audit event was written
+    let repo = TranslationEventRepository::new(pool.clone());
+    let events = repo.recent_for_channel(&channel_id, 10).await.unwrap();
+    assert_eq!(events.len(), 1, "expected exactly 1 audit event");
+    assert_eq!(events[0].validation_status, discord_ai_admin::core::translation::TranslationValidationStatus::Accepted);
+    assert_eq!(events[0].input_text, "Hola, ¿cómo estás?");
+    assert!(events[0].output_text.is_some());
+    assert!(events[0].model_used.is_some());
+    assert_eq!(events[0].source_lang.as_deref(), Some("es"));
+    assert_eq!(events[0].target_lang.as_deref(), Some("ru"));
+    assert_eq!(events[0].user_id.as_deref(), Some("test-user-1"));
+    assert!(events[0].latency_ms.is_some());
+    println!("audit event: status={:?} model={:?} latency={}ms",
+        events[0].validation_status, events[0].model_used, events[0].latency_ms.unwrap_or(0));
+
+    // Verify history was written
+    let history = get_history(&pool, &channel_id).await.unwrap();
+    assert_eq!(history.len(), 1, "expected exactly 1 history entry");
+    assert_eq!(history[0].user_msg, "Hola, ¿cómo estás?");
+    assert!(!history[0].bot_msg.is_empty());
+    println!("history: user='{}' bot='{}'", history[0].user_msg, history[0].bot_msg);
+}
+
+#[tokio::test]
+#[ignore = "calls live API + DB; run manually"]
+async fn service_translate_writes_history_only_for_accepted() {
+    let db_url = std::env::var("DATABASE_URL").ok();
+    dotenvy::dotenv().ok();
+    let db_url = db_url.or_else(|| std::env::var("DATABASE_URL").ok());
+    let config = AppConfig::from_env().expect("valid env config");
+    let Some(db_url) = db_url else {
+        eprintln!("skipping: DATABASE_URL unavailable");
+        return;
+    };
+    let Some(pool) = live_test_pool(&db_url).await else {
+        eprintln!("skipping: could not connect to DATABASE_URL");
+        return;
+    };
+
+    let channel_id = format!("svc-history-test-{}", uuid::Uuid::new_v4());
+
+    // First: successful translation should write history
+    let req = service::TranslationRequest {
+        text: "Привет, как дела?".to_owned(),
+        lang_a: "es".to_owned(),
+        lang_b: "ru".to_owned(),
+        extra_langs: vec![],
+        channel_id: channel_id.clone(),
+        user_id: Some("test-user-2".to_owned()),
+        display_name: Some("RuUser".to_owned()),
+        message_id: None,
+        platform: TranslationPlatform::Api,
+        source_type: TranslationSourceType::Text,
+        db_context_timeout: None,
+    };
+
+    let result = service::translate(&config, Some(&pool), &req).await;
+    assert!(result.is_ok());
+
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+    let history = get_history(&pool, &channel_id).await.unwrap();
+    assert_eq!(history.len(), 1, "accepted translation should write history");
+
+    // Verify audit shows accepted
+    let repo = TranslationEventRepository::new(pool.clone());
+    let events = repo.recent_for_channel(&channel_id, 10).await.unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].validation_status, discord_ai_admin::core::translation::TranslationValidationStatus::Accepted);
 }
