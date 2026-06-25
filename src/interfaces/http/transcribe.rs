@@ -14,10 +14,11 @@ use crate::{
     core::{
         errors::AppError,
         translation::{
-            get_history, get_speakers, prompt::build_messages, push_history, update_speaker,
+            ModelSlot, call_translation_with_fallback, get_history, get_speakers,
+            prompt::build_messages, push_history, update_speaker,
         },
     },
-    interfaces::http::{ai::AppErrorResponse, translate},
+    interfaces::http::ai::AppErrorResponse,
 };
 
 const WAVEFORM_SAMPLES: usize = 256;
@@ -155,13 +156,13 @@ pub async fn transcribe(
         .config
         .translation_fallback2_model
         .as_deref()
-        .map(|m| translate::ModelSlot {
+        .map(|m| ModelSlot {
             model: m,
             base_url: &state.config.translation_fallback2_base_url,
             api_key: &fallback2_api_key,
         });
 
-    let (translation, model_used) = translate::call_translation_with_fallback(
+    let (translation, model_used) = call_translation_with_fallback(
         &state.config.translation_model,
         state.config.translation_fallback_model.as_deref(),
         &state.config.translation_base_url,

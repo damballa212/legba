@@ -19,14 +19,13 @@ use crate::{
             verify_webhook_secret,
         },
         translation::{
-            HistoryEntry, Speaker, get_history, get_speakers, prompt::build_messages, push_history,
-            update_speaker,
+            HistoryEntry, ModelSlot, Speaker, call_translation_with_fallback, get_history,
+            get_speakers, prompt::build_messages, push_history, update_speaker,
         },
     },
     interfaces::http::{
         ai::AppErrorResponse,
         transcribe::{call_whisper, text_to_ogg_voice},
-        translate::{ModelSlot, call_translation_with_fallback},
     },
 };
 
