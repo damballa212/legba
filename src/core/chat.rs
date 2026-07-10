@@ -1,6 +1,7 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::time::Instant;
+use time::OffsetDateTime;
 use tracing::info;
 
 use crate::core::{
@@ -92,11 +93,23 @@ pub async fn answer_bilingual(
         None => String::new(),
     };
 
+    let now = OffsetDateTime::now_utc();
+    let current_time_note = format!(
+        "\n\nCurrent date and time: {:04}-{:02}-{:02} {:02}:{:02} UTC. Use this as the \
+         authoritative \"now\" for any time-related question (e.g. what time is it in a \
+         given timezone) — compute it from this, do not guess.",
+        now.year(),
+        now.month() as u8,
+        now.day(),
+        now.hour(),
+        now.minute(),
+    );
+
     let system = format!(
-        "You are a helpful assistant embedded in a Discord server where members speak \
+        "You are a helpful assistant chatting with members who speak \
          Venezuelan {la} and {lb} (some with Kansai dialect). \
          Answer the user's question concisely AND provide the question in both languages. \
-         Keep answers brief and natural — this is chat, not an essay.{search_note} \
+         Keep answers brief and natural — this is chat, not an essay.{current_time_note}{search_note} \
          Respond with ONLY valid JSON, no text outside it: \
          {{\"{}\":\"answer in {la}\",\"{}\":\"answer in {lb}\",\
            \"q_{}\":\"question in {la}\",\"q_{}\":\"question in {lb}\"}}",
