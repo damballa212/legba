@@ -6,7 +6,9 @@ use crate::core::{
     errors::{AppError, AppResult},
 };
 
-use super::models::{TelegramApiResponse, TelegramFile, TelegramSendMessageRequest, TelegramVoice};
+use super::models::{
+    TelegramApiResponse, TelegramFile, TelegramSendMessageRequest, TelegramUser, TelegramVoice,
+};
 
 const TELEGRAM_API_BASE: &str = "https://api.telegram.org";
 const TELEGRAM_FILE_BASE: &str = "https://api.telegram.org/file";
@@ -67,6 +69,20 @@ impl TelegramClient {
             self.token.expose_secret(),
             file_path.trim_start_matches('/')
         )
+    }
+
+    /// Fetch the bot's own user info (id, username). Used to detect when a
+    /// group message is addressed to the bot via `@username` mention — the
+    /// Telegram equivalent of Discord's `@bot` mention trigger.
+    pub async fn get_me(&self) -> AppResult<TelegramUser> {
+        let response = self
+            .http
+            .post(self.method_url("getMe"))
+            .send()
+            .await
+            .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
+
+        parse_telegram_response(response.json::<TelegramApiResponse<TelegramUser>>().await?)
     }
 
     pub async fn get_file(&self, file_id: &str) -> AppResult<TelegramFile> {

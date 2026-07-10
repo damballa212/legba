@@ -7,10 +7,18 @@ pub struct AppState {
     pub config: AppConfig,
     pub db: Option<Pool<Postgres>>,
     pub discord: DiscordClient,
+    /// The Telegram bot's own `@username`, fetched once at startup via `getMe`.
+    /// `None` if Telegram isn't configured or the fetch failed — in that case
+    /// `@mention` detection in Telegram group chats is simply disabled.
+    pub telegram_bot_username: Option<String>,
 }
 
 impl AppState {
-    pub fn new(config: AppConfig, db: Pool<Postgres>) -> Self {
+    pub fn new(
+        config: AppConfig,
+        db: Pool<Postgres>,
+        telegram_bot_username: Option<String>,
+    ) -> Self {
         let discord = DiscordClient::new(config.discord_bot_token.expose_secret().to_owned())
             .expect("validated Discord token");
 
@@ -18,6 +26,7 @@ impl AppState {
             config,
             db: Some(db),
             discord,
+            telegram_bot_username,
         }
     }
 
@@ -41,6 +50,7 @@ impl AppState {
             config,
             db: None,
             discord,
+            telegram_bot_username: None,
         }
     }
 }

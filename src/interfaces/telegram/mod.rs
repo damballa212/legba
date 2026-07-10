@@ -55,7 +55,8 @@ pub async fn telegram_webhook(
         .and_then(|value| value.to_str().ok());
     verify_webhook_secret(header_value, &expected_secret).map_err(AppErrorResponse)?;
 
-    let Some(inbound) = extract_inbound_message(&update) else {
+    let Some(inbound) = extract_inbound_message(&update, state.telegram_bot_username.as_deref())
+    else {
         return Ok((StatusCode::OK, Json(json!({ "ok": true, "ignored": true }))));
     };
 
@@ -174,6 +175,29 @@ async fn process_inbound_message(
                 message_id = inbound.message_id,
                 total_ms = started_at.elapsed().as_millis(),
                 "Telegram voice message processed"
+            );
+        }
+        InboundTelegramContent::Mention(question) => {
+            let response =
+                crate::core::chat::answer_bilingual(&state.config, &question, LANG_A, LANG_B)
+                    .await?;
+            let text_reply = format!(
+                "{}\n\n{}",
+                format_compact_translation(LANG_A, &response.answer_a),
+                format_compact_translation(LANG_B, &response.answer_b),
+            );
+            telegram
+                .send_message(TelegramSendMessageRequest::translation_reply(
+                    inbound.chat_id,
+                    inbound.message_id,
+                    text_reply,
+                ))
+                .await?;
+            info!(
+                chat_id = inbound.chat_id,
+                message_id = inbound.message_id,
+                total_ms = started_at.elapsed().as_millis(),
+                "Telegram mention chat processed"
             );
         }
     }

@@ -26,7 +26,7 @@ fn telegram_text_update_extracts_group_message() {
     }))
     .expect("fixture must deserialize");
 
-    let inbound = extract_inbound_message(&update).expect("text message should be extracted");
+    let inbound = extract_inbound_message(&update, None).expect("text message should be extracted");
 
     assert_eq!(inbound.chat_id, -1001234567890);
     assert_eq!(inbound.message_id, 77);
@@ -53,7 +53,81 @@ fn telegram_extract_ignores_bot_authored_messages() {
     }))
     .expect("fixture must deserialize");
 
-    assert!(extract_inbound_message(&update).is_none());
+    assert!(extract_inbound_message(&update, None).is_none());
+}
+
+#[test]
+fn telegram_extract_detects_mention_and_strips_it() {
+    let update: TelegramUpdate = serde_json::from_value(serde_json::json!({
+        "update_id": 1002,
+        "message": {
+            "message_id": 79,
+            "from": {
+                "id": 10,
+                "is_bot": false,
+                "first_name": "Marlon",
+                "username": "marlon"
+            },
+            "chat": { "id": -1001234567890i64, "type": "supergroup" },
+            "date": 1760000002,
+            "text": "@TranslatorBot que hora es en Tokio?"
+        }
+    }))
+    .expect("fixture must deserialize");
+
+    let inbound = extract_inbound_message(&update, Some("TranslatorBot"))
+        .expect("mention message should be extracted");
+
+    assert_eq!(
+        inbound.content,
+        InboundTelegramContent::Mention("que hora es en Tokio?".to_owned())
+    );
+}
+
+#[test]
+fn telegram_extract_is_case_insensitive_for_mentions() {
+    let update: TelegramUpdate = serde_json::from_value(serde_json::json!({
+        "update_id": 1003,
+        "message": {
+            "message_id": 80,
+            "from": { "id": 10, "is_bot": false, "first_name": "Marlon" },
+            "chat": { "id": -1001234567890i64, "type": "supergroup" },
+            "date": 1760000003,
+            "text": "@translatorbot hola"
+        }
+    }))
+    .expect("fixture must deserialize");
+
+    let inbound = extract_inbound_message(&update, Some("TranslatorBot"))
+        .expect("mention message should be extracted");
+
+    assert_eq!(
+        inbound.content,
+        InboundTelegramContent::Mention("hola".to_owned())
+    );
+}
+
+#[test]
+fn telegram_extract_treats_plain_text_as_translation_when_bot_username_known() {
+    let update: TelegramUpdate = serde_json::from_value(serde_json::json!({
+        "update_id": 1004,
+        "message": {
+            "message_id": 81,
+            "from": { "id": 10, "is_bot": false, "first_name": "Marlon" },
+            "chat": { "id": -1001234567890i64, "type": "supergroup" },
+            "date": 1760000004,
+            "text": "hola sin mencion"
+        }
+    }))
+    .expect("fixture must deserialize");
+
+    let inbound = extract_inbound_message(&update, Some("TranslatorBot"))
+        .expect("text message should be extracted");
+
+    assert_eq!(
+        inbound.content,
+        InboundTelegramContent::Text("hola sin mencion".to_owned())
+    );
 }
 
 #[test]

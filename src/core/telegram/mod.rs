@@ -9,7 +9,39 @@ pub use models::{
 
 pub const TELEGRAM_WEBHOOK_SECRET_HEADER: &str = "x-telegram-bot-api-secret-token";
 
-pub fn extract_inbound_message(update: &TelegramUpdate) -> Option<InboundTelegramMessage> {
+/// Case-insensitive check for a literal `@username` substring in `text`.
+/// Mirrors the Discord gateway's literal-substring mention detection
+/// (`core/discord.rs`-adjacent `message_handler.rs`) rather than parsing
+/// Telegram's `entities` field, for the same reason: simple and predictable.
+fn contains_mention(text: &str, username: &str) -> bool {
+    text.to_lowercase()
+        .contains(&format!("@{}", username.to_lowercase()))
+}
+
+/// Remove every case-insensitive occurrence of `@username` from `text`.
+fn strip_mention(text: &str, username: &str) -> String {
+    let needle = format!("@{}", username.to_lowercase());
+    let haystack_lower = text.to_lowercase();
+    let mut result = String::with_capacity(text.len());
+    let mut last_end = 0;
+    let mut search_start = 0;
+    while let Some(pos) = haystack_lower[search_start..].find(&needle) {
+        let abs_pos = search_start + pos;
+        result.push_str(&text[last_end..abs_pos]);
+        last_end = abs_pos + needle.len();
+        search_start = last_end;
+    }
+    result.push_str(&text[last_end..]);
+    result.trim().to_owned()
+}
+
+/// `bot_username` (without the `@`) enables detecting `@botusername <question>`
+/// mentions — the Telegram equivalent of Discord's `@bot` trigger. Pass `None`
+/// to disable mention detection (e.g. if `getMe` failed at startup).
+pub fn extract_inbound_message(
+    update: &TelegramUpdate,
+    bot_username: Option<&str>,
+) -> Option<InboundTelegramMessage> {
     let message = update.message.as_ref()?;
     let user = message.from.as_ref()?;
     if user.is_bot {
@@ -27,7 +59,16 @@ pub fn extract_inbound_message(update: &TelegramUpdate) -> Option<InboundTelegra
         if text.is_empty() || text.starts_with('/') {
             return None;
         }
-        InboundTelegramContent::Text(text.to_owned())
+        match bot_username {
+            Some(username) if contains_mention(text, username) => {
+                let question = strip_mention(text, username);
+                if question.is_empty() {
+                    return None;
+                }
+                InboundTelegramContent::Mention(question)
+            }
+            _ => InboundTelegramContent::Text(text.to_owned()),
+        }
     } else if let Some(voice) = message.voice.as_ref() {
         InboundTelegramContent::Voice {
             file_id: voice.file_id.clone(),

@@ -48,6 +48,10 @@ pub enum InboundTelegramContent {
         file_id: String,
         mime_type: Option<String>,
     },
+    /// Text that `@mentions` the bot's own username — the Telegram equivalent
+    /// of Discord's `@bot <question>` trigger. Carries the question with the
+    /// mention stripped out.
+    Mention(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
