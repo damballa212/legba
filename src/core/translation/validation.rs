@@ -187,9 +187,7 @@ pub fn validate_translation_result(
     {
         return Err(ValidationError {
             code: ValidationCode::OutputLooksLikeSource,
-            message: format!(
-                "translation appears to remain in source language '{input_lang}'"
-            ),
+            message: format!("translation appears to remain in source language '{input_lang}'"),
         });
     }
 
@@ -440,10 +438,7 @@ mod tests {
             "ru",
         );
         assert!(result.is_err());
-        assert_eq!(
-            result.unwrap_err().code,
-            ValidationCode::SourceEqualsTarget
-        );
+        assert_eq!(result.unwrap_err().code, ValidationCode::SourceEqualsTarget);
     }
 
     #[test]

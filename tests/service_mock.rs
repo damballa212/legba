@@ -68,9 +68,11 @@ async fn service_records_rejected_audit_when_model_returns_same_language() {
     // Model returns Spanish output for a Russian input — same-language, should be rejected
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(openai_chat_response(
-            r#"{"translated":"Хаха да ладно, забудем","source_lang":"ru"}"#,
-        )))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(openai_chat_response(
+                r#"{"translated":"Хаха да ладно, забудем","source_lang":"ru"}"#,
+            )),
+        )
         .expect(2) // primary + fallback both return same bad response
         .mount(&mock_server)
         .await;
@@ -93,7 +95,10 @@ async fn service_records_rejected_audit_when_model_returns_same_language() {
     };
 
     let result = service::translate(&config, Some(&pool), &req).await;
-    assert!(result.is_err(), "should fail when all models return same-language output");
+    assert!(
+        result.is_err(),
+        "should fail when all models return same-language output"
+    );
 
     // Wait for background audit write
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -101,7 +106,10 @@ async fn service_records_rejected_audit_when_model_returns_same_language() {
     let repo = TranslationEventRepository::new(pool.clone());
     let events = repo.recent_for_channel(&channel_id, 10).await.unwrap();
     assert_eq!(events.len(), 1, "expected 1 failed audit event");
-    assert_eq!(events[0].validation_status, TranslationValidationStatus::Failed);
+    assert_eq!(
+        events[0].validation_status,
+        TranslationValidationStatus::Failed
+    );
     assert!(events[0].validation_error.is_some());
     assert_eq!(events[0].channel_id, channel_id);
     assert_eq!(events[0].user_id.as_deref(), Some("user-1"));
@@ -109,7 +117,10 @@ async fn service_records_rejected_audit_when_model_returns_same_language() {
 
     // No history should be written for rejected/failed translations
     let history = get_history(&pool, &channel_id).await.unwrap();
-    assert!(history.is_empty(), "no history should be written for failed translations");
+    assert!(
+        history.is_empty(),
+        "no history should be written for failed translations"
+    );
 
     println!(
         "rejected audit: status={:?} error={:?}",
@@ -158,7 +169,10 @@ async fn service_records_failed_audit_when_all_models_error() {
     let repo = TranslationEventRepository::new(pool.clone());
     let events = repo.recent_for_channel(&channel_id, 10).await.unwrap();
     assert_eq!(events.len(), 1, "expected 1 failed audit event");
-    assert_eq!(events[0].validation_status, TranslationValidationStatus::Failed);
+    assert_eq!(
+        events[0].validation_status,
+        TranslationValidationStatus::Failed
+    );
     assert!(events[0].validation_error.is_some());
 
     let history = get_history(&pool, &channel_id).await.unwrap();
@@ -190,9 +204,11 @@ async fn service_records_fallback_chain_when_primary_fails_and_fallback_succeeds
 
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(openai_chat_response(
-            r#"{"translated":"Привет, как дела?","source_lang":"es"}"#,
-        )))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(openai_chat_response(
+                r#"{"translated":"Привет, как дела?","source_lang":"es"}"#,
+            )),
+        )
         .expect(1)
         .mount(&mock_server)
         .await;
@@ -225,12 +241,19 @@ async fn service_records_fallback_chain_when_primary_fails_and_fallback_succeeds
     let repo = TranslationEventRepository::new(pool.clone());
     let events = repo.recent_for_channel(&channel_id, 10).await.unwrap();
     assert_eq!(events.len(), 1, "expected 1 accepted audit event");
-    assert_eq!(events[0].validation_status, TranslationValidationStatus::Accepted);
+    assert_eq!(
+        events[0].validation_status,
+        TranslationValidationStatus::Accepted
+    );
     assert_eq!(events[0].model_used.as_deref(), Some("test-fallback"));
     assert!(events[0].output_text.is_some());
 
     let history = get_history(&pool, &channel_id).await.unwrap();
-    assert_eq!(history.len(), 1, "accepted via fallback should write history");
+    assert_eq!(
+        history.len(),
+        1,
+        "accepted via fallback should write history"
+    );
 
     println!(
         "fallback audit: model={:?} translated='{}'",

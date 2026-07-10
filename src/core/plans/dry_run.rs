@@ -278,9 +278,17 @@ fn describe_action(action: &ActionKind, lookup: &DisplayLookup) -> DescribedActi
             ..
         } => {
             let mut parts = Vec::new();
-            if *allow != 0 { parts.push(format!("permite bits={allow}")); }
-            if *deny != 0 { parts.push(format!("deniega bits={deny}")); }
-            let summary = if parts.is_empty() { "sin cambios de bits".to_owned() } else { parts.join(", ") };
+            if *allow != 0 {
+                parts.push(format!("permite bits={allow}"));
+            }
+            if *deny != 0 {
+                parts.push(format!("deniega bits={deny}"));
+            }
+            let summary = if parts.is_empty() {
+                "sin cambios de bits".to_owned()
+            } else {
+                parts.join(", ")
+            };
             DescribedAction {
                 label: format!("Permisos en #{channel_name} para {overwrite_name}"),
                 kind: "set_channel_permissions".to_owned(),

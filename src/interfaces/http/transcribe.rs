@@ -232,7 +232,7 @@ pub(crate) async fn call_whisper(
 
 // ── Background TTS pipeline ─────────────────────────────────────────────────
 
-async fn tts_and_post(
+pub(crate) async fn tts_and_post(
     api_key: &str,
     base_url: &str,
     bot_token: &str,

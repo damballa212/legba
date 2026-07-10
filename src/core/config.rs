@@ -9,6 +9,10 @@ pub struct AppConfig {
     pub app_port: u16,
     pub database_url: SecretString,
     pub discord_bot_token: SecretString,
+    /// Whether to connect the native Discord Gateway client (message listener,
+    /// translation, `!aiadmin` commands). Defaults to true; set to false to run
+    /// only the HTTP surface (e.g. local dev without a Discord connection).
+    pub discord_gateway_enabled: bool,
     pub api_admin_token: SecretString,
     pub rust_log: String,
     pub openai_api_key: Option<SecretString>,
@@ -69,6 +73,10 @@ impl AppConfig {
             .unwrap_or(8080);
         let database_url = SecretString::new(required(&values, "DATABASE_URL")?);
         let discord_bot_token = SecretString::new(required(&values, "DISCORD_BOT_TOKEN")?);
+        let discord_gateway_enabled = values
+            .get("DISCORD_GATEWAY_ENABLED")
+            .map(|v| v.to_lowercase() == "true")
+            .unwrap_or(true);
         let api_admin_token = SecretString::new(required(&values, "API_ADMIN_TOKEN")?);
         let rust_log = values
             .get("RUST_LOG")
@@ -161,6 +169,7 @@ impl AppConfig {
             app_port,
             database_url,
             discord_bot_token,
+            discord_gateway_enabled,
             api_admin_token,
             rust_log,
             openai_api_key,

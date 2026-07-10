@@ -1,9 +1,9 @@
 use discord_ai_admin::core::{
     config::AppConfig,
     translation::{
-        ModelSlot, Speaker, TranslationEventRepository, TranslationPlatform,
-        TranslationSourceType, call_translation_with_fallback, get_history,
-        prompt::build_messages, service, validation::validate_translation_result,
+        ModelSlot, Speaker, TranslationEventRepository, TranslationPlatform, TranslationSourceType,
+        call_translation_with_fallback, get_history, prompt::build_messages, service,
+        validation::validate_translation_result,
     },
 };
 use sqlx::postgres::PgPoolOptions;
@@ -262,7 +262,10 @@ async fn service_translate_writes_accepted_audit_event_and_history() {
     let repo = TranslationEventRepository::new(pool.clone());
     let events = repo.recent_for_channel(&channel_id, 10).await.unwrap();
     assert_eq!(events.len(), 1, "expected exactly 1 audit event");
-    assert_eq!(events[0].validation_status, discord_ai_admin::core::translation::TranslationValidationStatus::Accepted);
+    assert_eq!(
+        events[0].validation_status,
+        discord_ai_admin::core::translation::TranslationValidationStatus::Accepted
+    );
     assert_eq!(events[0].input_text, "Hola, ¿cómo estás?");
     assert!(events[0].output_text.is_some());
     assert!(events[0].model_used.is_some());
@@ -270,15 +273,22 @@ async fn service_translate_writes_accepted_audit_event_and_history() {
     assert_eq!(events[0].target_lang.as_deref(), Some("ru"));
     assert_eq!(events[0].user_id.as_deref(), Some("test-user-1"));
     assert!(events[0].latency_ms.is_some());
-    println!("audit event: status={:?} model={:?} latency={}ms",
-        events[0].validation_status, events[0].model_used, events[0].latency_ms.unwrap_or(0));
+    println!(
+        "audit event: status={:?} model={:?} latency={}ms",
+        events[0].validation_status,
+        events[0].model_used,
+        events[0].latency_ms.unwrap_or(0)
+    );
 
     // Verify history was written
     let history = get_history(&pool, &channel_id).await.unwrap();
     assert_eq!(history.len(), 1, "expected exactly 1 history entry");
     assert_eq!(history[0].user_msg, "Hola, ¿cómo estás?");
     assert!(!history[0].bot_msg.is_empty());
-    println!("history: user='{}' bot='{}'", history[0].user_msg, history[0].bot_msg);
+    println!(
+        "history: user='{}' bot='{}'",
+        history[0].user_msg, history[0].bot_msg
+    );
 }
 
 #[tokio::test]
@@ -320,11 +330,18 @@ async fn service_translate_writes_history_only_for_accepted() {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
     let history = get_history(&pool, &channel_id).await.unwrap();
-    assert_eq!(history.len(), 1, "accepted translation should write history");
+    assert_eq!(
+        history.len(),
+        1,
+        "accepted translation should write history"
+    );
 
     // Verify audit shows accepted
     let repo = TranslationEventRepository::new(pool.clone());
     let events = repo.recent_for_channel(&channel_id, 10).await.unwrap();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].validation_status, discord_ai_admin::core::translation::TranslationValidationStatus::Accepted);
+    assert_eq!(
+        events[0].validation_status,
+        discord_ai_admin::core::translation::TranslationValidationStatus::Accepted
+    );
 }

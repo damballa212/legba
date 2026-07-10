@@ -341,7 +341,10 @@ impl DiscordClient {
             "{}/channels/{}/permissions/{}",
             self.base_url, channel_id, overwrite_id
         );
-        debug!(channel_id, overwrite_id, "setting channel permission overwrite");
+        debug!(
+            channel_id,
+            overwrite_id, "setting channel permission overwrite"
+        );
 
         let payload = json!({
             "allow": allow.to_string(),
@@ -375,7 +378,10 @@ impl DiscordClient {
             "{}/channels/{}/permissions/{}",
             self.base_url, channel_id, overwrite_id
         );
-        debug!(channel_id, overwrite_id, "deleting channel permission overwrite");
+        debug!(
+            channel_id,
+            overwrite_id, "deleting channel permission overwrite"
+        );
 
         let response = self.http.delete(&url).send().await?;
 
@@ -388,7 +394,115 @@ impl DiscordClient {
             )));
         }
 
-        debug!(channel_id, overwrite_id, "channel permission overwrite deleted");
+        debug!(
+            channel_id,
+            overwrite_id, "channel permission overwrite deleted"
+        );
         Ok(())
     }
+
+    /// Send a message to a channel, optionally with embeds and as a reply to another message.
+    /// Replies never ping the original author (mirrors RedBot's `mention_author=False`).
+    #[instrument(skip(self, embeds), name = "discord.create_message")]
+    pub async fn create_message(
+        &self,
+        channel_id: &str,
+        content: Option<&str>,
+        embeds: &[serde_json::Value],
+        reply_to_message_id: Option<&str>,
+    ) -> AppResult<String> {
+        let url = format!("{}/channels/{}/messages", self.base_url, channel_id);
+        debug!(
+            channel_id,
+            has_reply = reply_to_message_id.is_some(),
+            "creating message"
+        );
+
+        let mut payload = json!({});
+        if let Some(content) = content {
+            payload["content"] = json!(content);
+        }
+        if !embeds.is_empty() {
+            payload["embeds"] = json!(embeds);
+        }
+        if let Some(reply_to) = reply_to_message_id {
+            payload["message_reference"] = json!({
+                "message_id": reply_to,
+                "fail_if_not_exists": false,
+            });
+            payload["allowed_mentions"] = json!({
+                "parse": [],
+                "replied_user": false,
+            });
+        }
+
+        let response = self.http.post(&url).json(&payload).send().await?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(AppError::Discord(format!(
+                "failed to create message: {} - {}",
+                status, body
+            )));
+        }
+
+        let message: serde_json::Value = response.json().await?;
+        let id = message["id"]
+            .as_str()
+            .ok_or_else(|| AppError::Discord("missing message id in response".to_owned()))?
+            .to_owned();
+
+        debug!(message_id = %id, "message created");
+        Ok(id)
+    }
+
+    /// Delete a message. Returns a typed error so callers can distinguish "we lack permission"
+    /// (RedBot's `discord.Forbidden`) and "already gone" (`discord.NotFound`) from real failures,
+    /// matching the original on_message fallback behavior.
+    #[instrument(skip(self), name = "discord.delete_message")]
+    pub async fn delete_message(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+    ) -> Result<(), DeleteMessageError> {
+        let url = format!(
+            "{}/channels/{}/messages/{}",
+            self.base_url, channel_id, message_id
+        );
+        debug!(channel_id, message_id, "deleting message");
+
+        let response = self
+            .http
+            .delete(&url)
+            .send()
+            .await
+            .map_err(|e| DeleteMessageError::Other(AppError::HttpClient(e)))?;
+
+        match response.status() {
+            status if status.is_success() => {
+                debug!(channel_id, message_id, "message deleted");
+                Ok(())
+            }
+            reqwest::StatusCode::FORBIDDEN => Err(DeleteMessageError::Forbidden),
+            reqwest::StatusCode::NOT_FOUND => Err(DeleteMessageError::NotFound),
+            status => {
+                let body = response.text().await.unwrap_or_default();
+                Err(DeleteMessageError::Other(AppError::Discord(format!(
+                    "failed to delete message: {} - {}",
+                    status, body
+                ))))
+            }
+        }
+    }
+}
+
+/// Outcome of a failed [`DiscordClient::delete_message`] call.
+#[derive(Debug)]
+pub enum DeleteMessageError {
+    /// The bot lacks `MANAGE_MESSAGES` in this channel.
+    Forbidden,
+    /// The message was already deleted.
+    NotFound,
+    Other(AppError),
 }

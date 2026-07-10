@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod channel_config;
 pub mod models;
 
 use std::fmt;

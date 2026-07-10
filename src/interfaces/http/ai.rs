@@ -193,11 +193,15 @@ impl From<AppError> for AppErrorResponse {
 }
 
 impl From<reqwest::Error> for AppErrorResponse {
-    fn from(e: reqwest::Error) -> Self { Self(AppError::HttpClient(e)) }
+    fn from(e: reqwest::Error) -> Self {
+        Self(AppError::HttpClient(e))
+    }
 }
 
 impl From<serde_json::Error> for AppErrorResponse {
-    fn from(e: serde_json::Error) -> Self { Self(AppError::Json(e)) }
+    fn from(e: serde_json::Error) -> Self {
+        Self(AppError::Json(e))
+    }
 }
 
 impl IntoResponse for AppErrorResponse {

@@ -25,7 +25,10 @@ pub async fn tavily_search(api_key: &str, query: &str) -> Option<String> {
         .json(&payload)
         .send()
         .await
-        .map_err(|e| { warn!(error = %e, "Tavily request failed"); e })
+        .map_err(|e| {
+            warn!(error = %e, "Tavily request failed");
+            e
+        })
         .ok()?;
 
     if !response.status().is_success() {
@@ -35,8 +38,13 @@ pub async fn tavily_search(api_key: &str, query: &str) -> Option<String> {
         return None;
     }
 
-    let raw: Value = response.json().await
-        .map_err(|e| { warn!(error = %e, "Tavily JSON parse failed"); AppError::Discord(e.to_string()) })
+    let raw: Value = response
+        .json()
+        .await
+        .map_err(|e| {
+            warn!(error = %e, "Tavily JSON parse failed");
+            AppError::Discord(e.to_string())
+        })
         .ok()?;
 
     // Prefer Tavily's own summarized answer, fall back to top snippets
