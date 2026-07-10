@@ -1,4 +1,4 @@
-use discord_ai_admin::core::{
+use legba::core::{
     discord::{Channel, ChannelType, GuildStructure},
     plans::{
         ActionKind, Plan, PlanStatus, PlannedAction, dry_run_plan, dry_run_plan_with_structure,

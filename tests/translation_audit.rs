@@ -1,4 +1,4 @@
-use discord_ai_admin::core::translation::{
+use legba::core::translation::{
     TranslationEvent, TranslationEventRepository, TranslationPlatform, TranslationSourceType,
     TranslationValidationStatus, get_speakers, update_speaker,
 };
@@ -14,9 +14,7 @@ async fn test_pool() -> Option<sqlx::PgPool> {
         .connect(&database_url)
         .await
         .ok()?;
-    discord_ai_admin::core::db::run_migrations(&pool)
-        .await
-        .ok()?;
+    legba::core::db::run_migrations(&pool).await.ok()?;
     Some(pool)
 }
 

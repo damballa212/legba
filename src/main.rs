@@ -1,4 +1,4 @@
-use discord_ai_admin::{
+use legba::{
     app::{AppState, build_router},
     core::{
         config::AppConfig,
@@ -28,7 +28,7 @@ async fn main() -> AppResult<()> {
     let app = build_router(state.clone());
 
     let listener = TcpListener::bind(addr).await?;
-    info!(%addr, "discord-ai-admin listening");
+    info!(%addr, "legba listening");
 
     if gateway_enabled {
         // The process links both `ring` and `aws-lc-rs` (pulled in by different

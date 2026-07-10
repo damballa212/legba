@@ -1,7 +1,5 @@
-use discord_ai_admin::core::agent::{
-    AgentIntent, AgentTool, ParsedAgentDecision, parse_agent_decision,
-};
-use discord_ai_admin::core::plans::{
+use legba::core::agent::{AgentIntent, AgentTool, ParsedAgentDecision, parse_agent_decision};
+use legba::core::plans::{
     ActionKind, Plan, PlanStatus, PlannedAction, prepare_plan_for_confirmation,
 };
 

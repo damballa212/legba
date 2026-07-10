@@ -1,4 +1,4 @@
-use discord_ai_admin::core::{
+use legba::core::{
     db::run_migrations,
     plans::{
         ActionKind, ExecutionStepStatus, Plan, PlanStatus, PlannedAction, RollbackAction,

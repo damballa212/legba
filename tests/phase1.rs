@@ -2,14 +2,14 @@ use axum::{
     body::Body,
     http::{Request, StatusCode, header::AUTHORIZATION},
 };
-use discord_ai_admin::{
+use http_body_util::BodyExt;
+use legba::{
     app::{AppState, build_router},
     core::{
         config::AppConfig,
         discord::{DISCORD_API_BASE, DiscordClient},
     },
 };
-use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -33,7 +33,7 @@ async fn health_returns_service_status() {
     let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
 
     assert_eq!(value["status"], "ok");
-    assert_eq!(value["service"], "discord-ai-admin");
+    assert_eq!(value["service"], "legba");
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn config_from_env_parses_server_address() {
         ("APP_PORT", "9090"),
         (
             "DATABASE_URL",
-            "postgres://postgres:postgres@localhost:5432/discord_ai_admin",
+            "postgres://postgres:postgres@localhost:5432/legba",
         ),
         ("DISCORD_BOT_TOKEN", "test-token"),
         ("API_ADMIN_TOKEN", "admin-token"),
@@ -69,7 +69,7 @@ fn config_from_env_parses_server_address() {
     assert_eq!(config.server_addr().to_string(), "127.0.0.1:9090");
     assert_eq!(
         config.database_url.expose_secret(),
-        "postgres://postgres:postgres@localhost:5432/discord_ai_admin"
+        "postgres://postgres:postgres@localhost:5432/legba"
     );
     assert_eq!(config.discord_bot_token.expose_secret(), "test-token");
     assert_eq!(config.api_admin_token.expose_secret(), "admin-token");

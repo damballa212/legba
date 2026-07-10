@@ -1,4 +1,4 @@
-use discord_ai_admin::core::ai::{
+use legba::core::ai::{
     AiAnalysisRequest, AiProvider, AnalysisType, Priority, SuggestionType, create_ai_client,
 };
 

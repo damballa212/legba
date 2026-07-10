@@ -32,7 +32,7 @@ impl DiscordClient {
         }
 
         let mut headers = HeaderMap::new();
-        headers.insert(USER_AGENT, HeaderValue::from_static("discord-ai-admin/0.1"));
+        headers.insert(USER_AGENT, HeaderValue::from_static("legba/0.1"));
         headers.insert(
             AUTHORIZATION,
             HeaderValue::from_str(&format!("Bot {token}")).map_err(|_| {

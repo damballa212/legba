@@ -1,4 +1,4 @@
-use discord_ai_admin::core::{
+use legba::core::{
     config::AppConfig,
     translation::{
         TranslationEventRepository, TranslationPlatform, TranslationSourceType,

@@ -1,4 +1,4 @@
-use discord_ai_admin::core::{
+use legba::core::{
     discord::{
         Channel, ChannelType, Guild, GuildStructure, Role, has_permission, parse_permissions,
         permissions,

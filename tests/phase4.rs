@@ -1,7 +1,7 @@
 // Fase 4: Apply Confirmed Plan
 // Tests for plan execution and rollback functionality
 
-use discord_ai_admin::core::plans::models::{ActionKind, Plan, PlanStatus, PlannedAction};
+use legba::core::plans::models::{ActionKind, Plan, PlanStatus, PlannedAction};
 
 #[test]
 fn plan_must_be_confirmed_before_execution() {

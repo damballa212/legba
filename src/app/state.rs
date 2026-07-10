@@ -36,7 +36,7 @@ impl AppState {
             ("APP_PORT", "8080"),
             (
                 "DATABASE_URL",
-                "postgres://postgres:postgres@localhost:5432/discord_ai_admin",
+                "postgres://postgres:postgres@localhost:5432/legba",
             ),
             ("DISCORD_BOT_TOKEN", "test-token"),
             ("API_ADMIN_TOKEN", "test-admin-token"),

@@ -372,33 +372,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "discord-ai-admin"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64",
- "dotenvy",
- "http-body-util",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "sqlx",
- "subtle",
- "thiserror",
- "time",
- "tokio",
- "tower",
- "tracing",
- "tracing-subscriber",
- "twilight-gateway",
- "twilight-model",
- "uuid",
- "wiremock",
-]
-
-[[package]]
 name = "displaydoc"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1097,6 +1070,33 @@ name = "leb128fmt"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
+
+[[package]]
+name = "legba"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64",
+ "dotenvy",
+ "http-body-util",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "subtle",
+ "thiserror",
+ "time",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "twilight-gateway",
+ "twilight-model",
+ "uuid",
+ "wiremock",
+]
 
 [[package]]
 name = "libc"

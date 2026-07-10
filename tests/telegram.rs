@@ -1,4 +1,4 @@
-use discord_ai_admin::core::telegram::{
+use legba::core::telegram::{
     InboundTelegramContent, TelegramSendMessageRequest, TelegramUpdate, extract_inbound_message,
     format_compact_translation, is_chat_allowed, parse_allowed_chat_ids, verify_webhook_secret,
 };

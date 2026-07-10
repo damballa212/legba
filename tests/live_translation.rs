@@ -1,4 +1,4 @@
-use discord_ai_admin::core::{
+use legba::core::{
     config::AppConfig,
     translation::{
         ModelSlot, Speaker, TranslationEventRepository, TranslationPlatform, TranslationSourceType,
@@ -264,7 +264,7 @@ async fn service_translate_writes_accepted_audit_event_and_history() {
     assert_eq!(events.len(), 1, "expected exactly 1 audit event");
     assert_eq!(
         events[0].validation_status,
-        discord_ai_admin::core::translation::TranslationValidationStatus::Accepted
+        legba::core::translation::TranslationValidationStatus::Accepted
     );
     assert_eq!(events[0].input_text, "Hola, ¿cómo estás?");
     assert!(events[0].output_text.is_some());
@@ -342,6 +342,6 @@ async fn service_translate_writes_history_only_for_accepted() {
     assert_eq!(events.len(), 1);
     assert_eq!(
         events[0].validation_status,
-        discord_ai_admin::core::translation::TranslationValidationStatus::Accepted
+        legba::core::translation::TranslationValidationStatus::Accepted
     );
 }

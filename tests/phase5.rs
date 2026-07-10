@@ -1,9 +1,7 @@
 // Fase 5: Historial de Auditorías
 // Tests for audit log models and functionality
 
-use discord_ai_admin::core::audit::{
-    AuditAction, AuditLog, AuditLogQuery, AuditStatus, PaginationInfo,
-};
+use legba::core::audit::{AuditAction, AuditLog, AuditLogQuery, AuditStatus, PaginationInfo};
 use serde_json::json;
 
 #[test]

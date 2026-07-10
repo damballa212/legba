@@ -1,4 +1,4 @@
-use discord_ai_admin::core::auth::{
+use legba::core::auth::{
     ActorContext, ActorKind, BackendOperation, DiscordRole, authorize_operation,
 };
 
