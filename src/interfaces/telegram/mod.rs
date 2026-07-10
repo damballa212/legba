@@ -12,6 +12,7 @@ const TELEGRAM_DB_CONTEXT_TIMEOUT: Duration = Duration::from_millis(750);
 use crate::{
     app::AppState,
     core::{
+        chat::{ChatResponse, answer_term, lang_flag, question_term},
         errors::AppError,
         telegram::{
             InboundTelegramContent, TELEGRAM_WEBHOOK_SECRET_HEADER, TelegramSendMessageRequest,
@@ -181,11 +182,7 @@ async fn process_inbound_message(
             let response =
                 crate::core::chat::answer_bilingual(&state.config, &question, LANG_A, LANG_B)
                     .await?;
-            let text_reply = format!(
-                "{}\n\n{}",
-                format_compact_translation(LANG_A, &response.answer_a),
-                format_compact_translation(LANG_B, &response.answer_b),
-            );
+            let text_reply = mention_reply_text(LANG_A, LANG_B, &response, &inbound.display_name);
             telegram
                 .send_message(TelegramSendMessageRequest::translation_reply(
                     inbound.chat_id,
@@ -227,6 +224,30 @@ async fn translate_text_for_telegram(
     };
 
     service::translate(&state.config, state.db.as_ref(), &req).await
+}
+
+/// Plain-text equivalent of RedBot's two-field mention embed: a labeled
+/// bilingual question block, a labeled bilingual answer block, and a footer
+/// crediting who asked — Telegram has no embeds, so this flattens to text.
+fn mention_reply_text(
+    lang_a: &str,
+    lang_b: &str,
+    response: &ChatResponse,
+    display_name: &str,
+) -> String {
+    let flag_a = lang_flag(lang_a);
+    let flag_b = lang_flag(lang_b);
+    format!(
+        "❓ {} · {}\n{flag_a} {}\n{flag_b} {}\n\n💬 {} · {}\n{flag_a} {}\n{flag_b} {}\n\n🤖 IA · {display_name}",
+        question_term(lang_a),
+        question_term(lang_b),
+        response.question_a,
+        response.question_b,
+        answer_term(lang_a),
+        answer_term(lang_b),
+        response.answer_a,
+        response.answer_b,
+    )
 }
 
 fn telegram_update_age_secs(message_date: Option<i64>) -> Option<u64> {

@@ -36,6 +36,59 @@ fn lang_label(code: &str) -> &str {
     }
 }
 
+/// Flag emoji per language code, matching RedBot's `_LANG_FLAGS` exactly
+/// (including using 🇧🇷 for Portuguese, not 🇵🇹 — RedBot's choice, not a typo).
+/// Shared by Discord and Telegram so both platforms render identically.
+pub fn lang_flag(code: &str) -> &'static str {
+    match code {
+        "es" => "🇪🇸",
+        "ja" => "🇯🇵",
+        "ru" => "🇷🇺",
+        "ky" => "🇰🇬",
+        "en" => "🇺🇸",
+        "pt" => "🇧🇷",
+        "fr" => "🇫🇷",
+        "de" => "🇩🇪",
+        "zh" => "🇨🇳",
+        "ko" => "🇰🇷",
+        _ => "🌐",
+    }
+}
+
+/// Localized "Question" label per language, matching RedBot's `_LANG_TERMS`.
+pub fn question_term(code: &str) -> &'static str {
+    match code {
+        "es" => "Pregunta",
+        "ja" => "質問",
+        "ru" => "Вопрос",
+        "ky" => "Суроо",
+        "en" => "Question",
+        "pt" => "Pergunta",
+        "fr" => "Question",
+        "de" => "Frage",
+        "zh" => "问题",
+        "ko" => "질문",
+        _ => "Question",
+    }
+}
+
+/// Localized "Answer" label per language, matching RedBot's `_LANG_TERMS`.
+pub fn answer_term(code: &str) -> &'static str {
+    match code {
+        "es" => "Respuesta",
+        "ja" => "回答",
+        "ru" => "Ответ",
+        "ky" => "Жооп",
+        "en" => "Answer",
+        "pt" => "Resposta",
+        "fr" => "Réponse",
+        "de" => "Antwort",
+        "zh" => "回答",
+        "ko" => "답변",
+        _ => "Answer",
+    }
+}
+
 /// Answer a question in both channel languages (lang_a and lang_b).
 ///
 /// Shared by the `POST /guilds/{guild_id}/chat` HTTP endpoint and the Discord

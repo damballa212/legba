@@ -10,7 +10,7 @@ use twilight_model::{channel::Message, user::User};
 
 use crate::{
     core::{
-        chat::answer_bilingual,
+        chat::{answer_bilingual, answer_term, lang_flag, question_term},
         discord::{actions::DeleteMessageError, channel_config},
         errors::AppResult,
         translation::{TranslationPlatform, TranslationRequest, TranslationSourceType, service},
@@ -329,16 +329,45 @@ async fn handle_mention(runtime: &GatewayRuntime, msg: &Message, channel_id_str:
         }
     };
 
-    let content = format!(
-        "**{lang_a}:** {}\n**{lang_b}:** {}",
-        response.answer_a, response.answer_b
-    );
-    let embed = json!({
-        "description": content,
-        "color": 0x5865F2,
-        "footer": { "text": format!("model: {}", response.model_used) },
-    });
+    let display_name = msg
+        .author
+        .global_name
+        .clone()
+        .unwrap_or_else(|| msg.author.name.clone());
+    let embed = mention_embed(&lang_a, &lang_b, &response, &display_name);
     send_embed(runtime, channel_id_str, embed, Some(&msg.id.to_string())).await;
+}
+
+/// Two-field embed matching RedBot's `_handle_mention`: a "❓ Question" field
+/// with the question in both languages, a "💬 Answer" field with the answer
+/// in both languages, and a footer crediting who asked.
+fn mention_embed(
+    lang_a: &str,
+    lang_b: &str,
+    response: &crate::core::chat::ChatResponse,
+    display_name: &str,
+) -> serde_json::Value {
+    let flag_a = lang_flag(lang_a);
+    let flag_b = lang_flag(lang_b);
+    let question_label = format!("❓ {} · {}", question_term(lang_a), question_term(lang_b));
+    let answer_label = format!("💬 {} · {}", answer_term(lang_a), answer_term(lang_b));
+
+    json!({
+        "color": 0x5865F2,
+        "fields": [
+            {
+                "name": question_label,
+                "value": format!("{flag_a} {}\n{flag_b} {}", response.question_a, response.question_b),
+                "inline": false,
+            },
+            {
+                "name": answer_label,
+                "value": format!("{flag_a} {}\n{flag_b} {}", response.answer_a, response.answer_b),
+                "inline": false,
+            },
+        ],
+        "footer": { "text": format!("🤖 IA · {display_name}") },
+    })
 }
 
 fn strip_mentions(content: &str) -> String {
@@ -370,22 +399,6 @@ fn avatar_url(user: &User) -> Option<String> {
         "https://cdn.discordapp.com/avatars/{}/{hash}.{ext}",
         user.id
     ))
-}
-
-fn lang_flag(code: &str) -> &'static str {
-    match code {
-        "es" => "🇪🇸",
-        "ja" => "🇯🇵",
-        "ru" => "🇷🇺",
-        "ky" => "🇰🇬",
-        "en" => "🇬🇧",
-        "pt" => "🇵🇹",
-        "fr" => "🇫🇷",
-        "de" => "🇩🇪",
-        "zh" => "🇨🇳",
-        "ko" => "🇰🇷",
-        _ => "🌐",
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
