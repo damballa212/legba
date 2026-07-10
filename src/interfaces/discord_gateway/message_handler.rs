@@ -143,6 +143,8 @@ async fn handle_text_message(
     let embed = translation_embed(
         display_name,
         avatar_url(&msg.author),
+        &msg.content,
+        &result.source_lang,
         &result.translated,
         &result.target_lang,
         "",
@@ -263,6 +265,8 @@ async fn handle_voice_message(
     let embed = translation_embed(
         display_name,
         avatar_url(&msg.author),
+        &transcript,
+        &result.source_lang,
         &result.translated,
         &result.target_lang,
         "🎙️ ",
@@ -384,9 +388,12 @@ fn lang_flag(code: &str) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn translation_embed(
     author_name: &str,
     author_icon_url: Option<String>,
+    original: &str,
+    source_lang: &str,
     translated: &str,
     target_lang: &str,
     prefix: &str,
@@ -396,7 +403,11 @@ fn translation_embed(
         author["icon_url"] = json!(icon);
     }
     json!({
-        "description": format!("{prefix}{} {translated}", lang_flag(target_lang)),
+        "description": format!(
+            "{prefix}{} {original}\n\n{} {translated}",
+            lang_flag(source_lang),
+            lang_flag(target_lang),
+        ),
         "author": author,
         "color": 0x5865F2,
     })
