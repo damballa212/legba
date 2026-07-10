@@ -70,10 +70,10 @@ Full reference in [`.env.example`](.env.example). The essentials:
 As a server admin, in the channel you want translated:
 
 ```
-!aiadmin traduccion activar es ja
+!aiadmin translation activate es ja
 ```
 
-Optional extra languages: `!aiadmin traduccion activar #canal es ja ru`. Check status with `!aiadmin traduccion estado`, disable with `!aiadmin traduccion desactivar`.
+Spanish also works (`traduccion activar`/`desactivar`/`estado` — the original commands, still what production runs on) — both map to the same underlying logic, not two separate implementations. Optional extra languages: `!aiadmin translation activate #channel es ja ru`. Check status with `!aiadmin translation status`, disable with `!aiadmin translation deactivate`. Reply text is always in Spanish regardless of which command language you used.
 
 ## Deployment
 

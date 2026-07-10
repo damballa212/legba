@@ -1,6 +1,13 @@
 //! `!aiadmin traduccion activar/desactivar/estado` — the only surviving
 //! `!aiadmin` subcommand. Everything else from the original RedBot cog
 //! (audit/plan/ask/chat/logs/agent, setup token/url/status) is out of scope.
+//!
+//! Accepts both Spanish (original, still what production actually uses) and
+//! English input via a single alias-normalization step, so the two languages
+//! never require separate branches of logic to maintain — only the alias
+//! table below grows if a new synonym is needed. Reply text stays Spanish
+//! regardless of input language; that's a separate, bigger scope than "also
+//! accept English commands."
 
 use sqlx::PgPool;
 
@@ -10,6 +17,29 @@ const ADMIN_ONLY_MSG: &str =
     "❌ Solo un administrador del servidor puede cambiar la configuración de traducción.";
 const DEFAULT_LANG_A: &str = "es";
 const DEFAULT_LANG_B: &str = "ja";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subcommand {
+    Activate,
+    Deactivate,
+    Status,
+}
+
+fn normalize_root(token: &str) -> bool {
+    matches!(
+        token.to_lowercase().as_str(),
+        "traduccion" | "traducción" | "translation"
+    )
+}
+
+fn normalize_subcommand(token: &str) -> Option<Subcommand> {
+    match token.to_lowercase().as_str() {
+        "activar" | "activate" => Some(Subcommand::Activate),
+        "desactivar" | "deactivate" => Some(Subcommand::Deactivate),
+        "estado" | "status" => Some(Subcommand::Status),
+        _ => None,
+    }
+}
 
 /// Entry point called by the message handler for any message starting with `!aiadmin`.
 /// `rest` is the text after the `!aiadmin` token (already trimmed).
@@ -22,10 +52,11 @@ pub async fn dispatch(
 ) -> String {
     let mut parts = rest.split_whitespace();
     match parts.next() {
-        Some("traduccion") | Some("traducción") => {
+        Some(token) if normalize_root(token) => {
             handle_traduccion(pool, is_admin, guild_id, default_channel_id, parts).await
         }
-        _ => "❓ Comando no reconocido. Usá `!aiadmin traduccion activar|desactivar|estado`."
+        _ => "❓ Comando no reconocido. Usá `!aiadmin traduccion activar|desactivar|estado` \
+             (o `translation activate|deactivate|status`)."
             .to_owned(),
     }
 }
@@ -40,22 +71,26 @@ async fn handle_traduccion<'a>(
     let Some(sub) = args.next() else {
         return "Uso: `!aiadmin traduccion activar|desactivar|estado`".to_owned();
     };
+    let Some(subcommand) = normalize_subcommand(sub) else {
+        return "❓ Subcomando desconocido. Usá `activar`, `desactivar` o `estado` \
+                (o `activate`, `deactivate`, `status`)."
+            .to_owned();
+    };
 
-    match sub {
-        "activar" => {
+    match subcommand {
+        Subcommand::Activate => {
             if !is_admin {
                 return ADMIN_ONLY_MSG.to_owned();
             }
             activar(pool, guild_id, default_channel_id, args).await
         }
-        "desactivar" => {
+        Subcommand::Deactivate => {
             if !is_admin {
                 return ADMIN_ONLY_MSG.to_owned();
             }
             desactivar(pool, default_channel_id, args).await
         }
-        "estado" => estado(pool, guild_id).await,
-        _ => "❓ Subcomando desconocido. Usá `activar`, `desactivar` o `estado`.".to_owned(),
+        Subcommand::Status => estado(pool, guild_id).await,
     }
 }
 
@@ -226,5 +261,30 @@ mod tests {
             take_channel_mention("999", vec!["<#111>", "es", "ja"].into_iter());
         assert_eq!(channel_id, "111");
         assert_eq!(rest, vec!["es", "ja"]);
+    }
+
+    #[test]
+    fn normalize_root_accepts_spanish_and_english() {
+        assert!(normalize_root("traduccion"));
+        assert!(normalize_root("traducción"));
+        assert!(normalize_root("TRANSLATION"));
+        assert!(!normalize_root("traducciones"));
+    }
+
+    #[test]
+    fn normalize_subcommand_accepts_spanish_and_english() {
+        assert_eq!(normalize_subcommand("activar"), Some(Subcommand::Activate));
+        assert_eq!(normalize_subcommand("Activate"), Some(Subcommand::Activate));
+        assert_eq!(
+            normalize_subcommand("desactivar"),
+            Some(Subcommand::Deactivate)
+        );
+        assert_eq!(
+            normalize_subcommand("DEACTIVATE"),
+            Some(Subcommand::Deactivate)
+        );
+        assert_eq!(normalize_subcommand("estado"), Some(Subcommand::Status));
+        assert_eq!(normalize_subcommand("status"), Some(Subcommand::Status));
+        assert_eq!(normalize_subcommand("borrar"), None);
     }
 }
