@@ -1,3 +1,4 @@
+pub mod chat_config;
 pub mod client;
 pub mod models;
 

@@ -1,3 +1,5 @@
+mod commands;
+
 use axum::{
     Json,
     extract::State,
@@ -8,15 +10,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
 
 const TELEGRAM_DB_CONTEXT_TIMEOUT: Duration = Duration::from_millis(750);
+const COMMAND_PREFIX: &str = "!aiadmin";
 
 use crate::{
     app::AppState,
     core::{
-        chat::{ChatResponse, answer_term, lang_flag, question_term},
+        chat::{ChatResponse, answer_bilingual, answer_term, lang_flag, question_term},
         errors::AppError,
         telegram::{
             InboundTelegramContent, TELEGRAM_WEBHOOK_SECRET_HEADER, TelegramSendMessageRequest,
-            TelegramUpdate, client::TelegramClient, extract_inbound_message,
+            TelegramUpdate, chat_config, client::TelegramClient, extract_inbound_message,
             format_compact_translation, is_chat_allowed, telegram_context_id,
             verify_webhook_secret,
         },
@@ -31,8 +34,24 @@ use crate::{
     },
 };
 
-const LANG_A: &str = "es";
-const LANG_B: &str = "ru";
+/// Resolve a chat's configured language pair, falling back to the original
+/// es/ru default when the chat has no `telegram_chat_config` row (or the DB
+/// is unavailable) — preserves pre-existing chats' behavior unchanged.
+async fn resolve_langs(state: &AppState, chat_id: i64) -> (String, String) {
+    let Some(pool) = state.db.as_ref() else {
+        return (
+            commands::DEFAULT_LANG_A.to_owned(),
+            commands::DEFAULT_LANG_B.to_owned(),
+        );
+    };
+    match chat_config::get(pool, chat_id).await {
+        Ok(Some(cfg)) => (cfg.lang_a, cfg.lang_b),
+        _ => (
+            commands::DEFAULT_LANG_A.to_owned(),
+            commands::DEFAULT_LANG_B.to_owned(),
+        ),
+    }
+}
 
 pub async fn telegram_webhook(
     State(state): State<AppState>,
@@ -109,6 +128,25 @@ async fn process_inbound_message(
     let telegram = TelegramClient::new(token)?;
     let context_id = telegram_context_id(inbound.chat_id);
 
+    if let InboundTelegramContent::Text(text) = &inbound.content
+        && let Some(rest) = text.trim().strip_prefix(COMMAND_PREFIX)
+    {
+        let reply = match state.db.as_ref() {
+            Some(pool) => commands::dispatch(pool, inbound.chat_id, rest.trim()).await,
+            None => "❌ Base de datos no configurada.".to_owned(),
+        };
+        telegram
+            .send_message(TelegramSendMessageRequest::translation_reply(
+                inbound.chat_id,
+                inbound.message_id,
+                reply,
+            ))
+            .await?;
+        return Ok(());
+    }
+
+    let (lang_a, lang_b) = resolve_langs(&state, inbound.chat_id).await;
+
     match inbound.content {
         InboundTelegramContent::Text(text) => {
             let result = translate_text_for_telegram(
@@ -117,6 +155,8 @@ async fn process_inbound_message(
                 &text,
                 inbound.user_id,
                 &inbound.display_name,
+                &lang_a,
+                &lang_b,
             )
             .await?;
             telegram
@@ -150,6 +190,8 @@ async fn process_inbound_message(
                 &transcript,
                 inbound.user_id,
                 &inbound.display_name,
+                &lang_a,
+                &lang_b,
             )
             .await?;
             let text_reply = format!(
@@ -179,10 +221,9 @@ async fn process_inbound_message(
             );
         }
         InboundTelegramContent::Mention(question) => {
-            let response =
-                crate::core::chat::answer_bilingual(&state.config, &question, LANG_A, LANG_B)
-                    .await?;
-            let text_reply = mention_reply_text(LANG_A, LANG_B, &response, &inbound.display_name);
+            let response = answer_bilingual(&state.config, &question, &lang_a, &lang_b).await?;
+            let text_reply =
+                mention_reply_text(&lang_a, &lang_b, &response, &inbound.display_name);
             telegram
                 .send_message(TelegramSendMessageRequest::translation_reply(
                     inbound.chat_id,
@@ -208,11 +249,13 @@ async fn translate_text_for_telegram(
     text: &str,
     user_id: i64,
     display_name: &str,
+    lang_a: &str,
+    lang_b: &str,
 ) -> Result<TranslationResult, AppError> {
     let req = service::TranslationRequest {
         text: text.to_owned(),
-        lang_a: LANG_A.to_owned(),
-        lang_b: LANG_B.to_owned(),
+        lang_a: lang_a.to_owned(),
+        lang_b: lang_b.to_owned(),
         extra_langs: vec![],
         channel_id: context_id.to_owned(),
         user_id: Some(user_id.to_string()),
