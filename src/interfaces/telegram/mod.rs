@@ -308,18 +308,15 @@ async fn transcribe_telegram_audio(
     audio: &[u8],
     mime_type: Option<String>,
 ) -> Result<String, AppError> {
-    let api_key = state
+    let (api_key, base_url, model) = state
         .config
-        .translation_api_key
-        .as_ref()
-        .or(state.config.openai_api_key.as_ref())
-        .ok_or_else(|| AppError::Config("No API key configured for transcription".to_owned()))?
-        .expose_secret()
-        .to_owned();
+        .whisper_credentials()
+        .ok_or_else(|| AppError::Config("No API key configured for transcription".to_owned()))?;
 
     call_whisper(
-        &api_key,
-        &state.config.translation_base_url,
+        api_key.expose_secret(),
+        base_url,
+        model,
         audio,
         mime_type.as_deref().unwrap_or("audio/ogg"),
         None,

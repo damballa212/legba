@@ -197,17 +197,15 @@ async fn handle_voice_message(
         return;
     };
 
-    let api_key = runtime
-        .state
-        .config
-        .translation_api_key
-        .as_ref()
-        .or(runtime.state.config.openai_api_key.as_ref())
-        .map(|k| k.expose_secret().to_owned());
-    let Some(api_key) = api_key else {
+    let Some((whisper_api_key, whisper_base_url, whisper_model)) =
+        runtime.state.config.whisper_credentials()
+    else {
         warn!("no API key configured for voice transcription");
         return;
     };
+    let whisper_api_key = whisper_api_key.expose_secret().to_owned();
+    let whisper_base_url = whisper_base_url.to_owned();
+    let whisper_model = whisper_model.to_owned();
 
     let audio_bytes = match Client::new().get(&attachment.url).send().await {
         Ok(resp) => match resp.bytes().await {
@@ -222,8 +220,9 @@ async fn handle_voice_message(
 
     let mime_type = attachment.content_type.as_deref().unwrap_or("audio/ogg");
     let transcript = match call_whisper(
-        &api_key,
-        &runtime.state.config.translation_base_url,
+        &whisper_api_key,
+        &whisper_base_url,
+        &whisper_model,
         &audio_bytes,
         mime_type,
         None,
@@ -275,7 +274,19 @@ async fn handle_voice_message(
 
     // Best-effort: also post a synthesized voice reply, matching the existing
     // /guilds/{id}/transcribe HTTP behavior. Failure here doesn't affect the
-    // text reply already sent above.
+    // text reply already sent above. TTS stays on the translation provider
+    // (not the dedicated whisper one) — no OpenAI-compatible /audio/speech
+    // equivalent is configured for the fallback provider yet.
+    let Some(tts_api_key) = runtime
+        .state
+        .config
+        .translation_api_key
+        .as_ref()
+        .or(runtime.state.config.openai_api_key.as_ref())
+        .map(|k| k.expose_secret().to_owned())
+    else {
+        return;
+    };
     let bot_token = runtime
         .state
         .config
@@ -289,7 +300,7 @@ async fn handle_voice_message(
     let message_id = msg.id.to_string();
     tokio::spawn(async move {
         if let Err(error) = tts_and_post(
-            &api_key,
+            &tts_api_key,
             &base_url,
             &bot_token,
             &translated,

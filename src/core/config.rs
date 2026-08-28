@@ -22,6 +22,13 @@ pub struct AppConfig {
     /// Optional dedicated API key for translation (e.g. Gemini direct).
     /// Falls back to openai_api_key if not set.
     pub translation_api_key: Option<SecretString>,
+    /// Optional dedicated provider for audio transcription (e.g. Groq's
+    /// Whisper-compatible endpoint), independent from the text translation
+    /// provider. Falls back to translation_api_key/translation_base_url when
+    /// unset, so existing deployments keep working without change.
+    pub whisper_api_key: Option<SecretString>,
+    pub whisper_base_url: Option<String>,
+    pub whisper_model: String,
     pub translation_model: String,
     pub translation_base_url: String,
     pub translation_fallback_model: Option<String>,
@@ -113,6 +120,19 @@ impl AppConfig {
             .get("TRANSLATION_BASE_URL")
             .cloned()
             .unwrap_or_else(|| ai_base_url.clone());
+        let whisper_api_key = values
+            .get("WHISPER_API_KEY")
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| SecretString::new(v.clone()));
+        let whisper_base_url = values
+            .get("WHISPER_BASE_URL")
+            .filter(|v| !v.trim().is_empty())
+            .cloned();
+        let whisper_model = values
+            .get("WHISPER_MODEL")
+            .filter(|v| !v.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| "whisper-1".to_owned());
         let translation_fallback_model = values
             .get("TRANSLATION_FALLBACK_MODEL")
             .filter(|v| !v.trim().is_empty())
@@ -177,6 +197,9 @@ impl AppConfig {
             ai_model,
             ai_base_url,
             translation_api_key,
+            whisper_api_key,
+            whisper_base_url,
+            whisper_model,
             translation_model,
             translation_base_url,
             translation_fallback_model,
@@ -192,6 +215,23 @@ impl AppConfig {
             telegram_allowed_chat_ids,
             telegram_allow_all_chats,
         })
+    }
+
+    /// Resolves the (api_key, base_url, model) to use for Whisper-style audio
+    /// transcription: a dedicated `WHISPER_*` provider if configured,
+    /// otherwise falls back to the text-translation provider's key/base_url
+    /// so deployments that never set `WHISPER_*` keep their current behavior.
+    pub fn whisper_credentials(&self) -> Option<(&SecretString, &str, &str)> {
+        let api_key = self
+            .whisper_api_key
+            .as_ref()
+            .or(self.translation_api_key.as_ref())
+            .or(self.openai_api_key.as_ref())?;
+        let base_url = self
+            .whisper_base_url
+            .as_deref()
+            .unwrap_or(&self.translation_base_url);
+        Some((api_key, base_url, self.whisper_model.as_str()))
     }
 
     pub fn server_addr(&self) -> SocketAddr {

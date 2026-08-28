@@ -57,14 +57,13 @@ pub async fn transcribe_live(
         )));
     }
 
-    let api_key = state
+    let (api_key, base_url, model) = state
         .config
-        .translation_api_key
-        .as_ref()
-        .or(state.config.openai_api_key.as_ref())
-        .ok_or_else(|| AppError::Config("No API key configured for transcription".to_owned()))?
-        .expose_secret()
-        .to_owned();
+        .whisper_credentials()
+        .ok_or_else(|| AppError::Config("No API key configured for transcription".to_owned()))?;
+    let api_key = api_key.expose_secret().to_owned();
+    let base_url = base_url.to_owned();
+    let model = model.to_owned();
 
     let (lang_a, lang_b, extra_langs) =
         validate_langs(&body.lang_a, &body.lang_b, &[]).map_err(AppErrorResponse)?;
@@ -82,7 +81,8 @@ pub async fn transcribe_live(
 
     let transcript = call_whisper(
         &api_key,
-        &state.config.translation_base_url,
+        &base_url,
+        &model,
         &audio_bytes,
         &body.mime_type,
         None,
