@@ -255,6 +255,42 @@ fn expected_output_script(lang: &str) -> ExpectedScript {
     }
 }
 
+/// Common Spanish/English function words used to tell the two apart when script
+/// alone can't (both use the Latin alphabet, unlike es/ru or es/ja).
+const SPANISH_MARKERS: &[&str] = &[
+    "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "que", "es", "esta",
+    "está", "muy", "con", "para", "por", "pero", "como", "cómo", "mas", "más", "si", "sí", "no",
+    "hola", "gracias", "buenos", "buenas", "dias", "días", "donde", "dónde", "cuando", "cuándo",
+    "porque", "también", "tambien", "yo", "tú", "tu", "ella", "nosotros", "ellos", "soy", "eres",
+    "somos", "son", "tengo", "tienes", "tiene", "este", "esa", "ese", "aqui", "aquí",
+];
+const ENGLISH_MARKERS: &[&str] = &[
+    "the", "is", "are", "and", "of", "to", "you", "in", "it", "that", "was", "for", "on", "with",
+    "as", "this", "but", "his", "her", "they", "have", "has", "had", "not", "what", "when",
+    "where", "how", "why", "who", "hello", "hi", "thanks", "thank", "good", "morning", "yes",
+    "we", "he", "she", "am", "do", "does", "did", "will", "would", "can", "could",
+];
+
+fn count_markers(text: &str, markers: &[&str]) -> usize {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| markers.contains(word))
+        .count()
+}
+
+/// Disambiguates Spanish vs. English by function-word frequency. Returns `None`
+/// when neither side has a clear lead, so callers can fall back to their own
+/// default instead of guessing.
+fn dominant_lang_es_en(text: &str) -> Option<&'static str> {
+    let es_score = count_markers(text, SPANISH_MARKERS);
+    let en_score = count_markers(text, ENGLISH_MARKERS);
+    match es_score.cmp(&en_score) {
+        std::cmp::Ordering::Greater => Some("es"),
+        std::cmp::Ordering::Less => Some("en"),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
 fn dominant_lang_by_script(text: &str, lang_a: &str, lang_b: &str) -> Option<String> {
     let japanese = text.chars().filter(|&c| is_japanese_char(c)).count();
     let cyrillic = text.chars().filter(|&c| is_cyrillic_char(c)).count();
@@ -273,8 +309,17 @@ fn dominant_lang_by_script(text: &str, lang_a: &str, lang_b: &str) -> Option<Str
             .to_owned(),
         );
     }
-    if latin >= 4 && japanese == 0 && cyrillic == 0 && (lang_a == "es" || lang_b == "es") {
-        return Some("es".to_owned());
+    if latin >= 4 && japanese == 0 && cyrillic == 0 {
+        let is_es_en_pair = matches!(
+            (lang_a, lang_b),
+            ("es", "en") | ("en", "es")
+        );
+        if is_es_en_pair {
+            return dominant_lang_es_en(text).map(str::to_owned);
+        }
+        if lang_a == "es" || lang_b == "es" {
+            return Some("es".to_owned());
+        }
     }
 
     None
@@ -334,8 +379,8 @@ fn detect_langs_by_chars(
 #[cfg(test)]
 mod tests {
     use super::{
-        ValidationCode, is_unambiguous_lang, normalize_supported_lang, parse_translation_response,
-        validate_translation_result,
+        ValidationCode, dominant_lang_es_en, is_unambiguous_lang, normalize_supported_lang,
+        parse_translation_response, validate_translation_result,
     };
 
     #[test]
@@ -401,6 +446,76 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn validation_accepts_spanish_to_english_translation() {
+        let (translated, source_lang, target_lang) = parse_translation_response(
+            r#"{"translated":"Hello, how are you?","source_lang":"es"}"#,
+            "Hola, ¿cómo estás?",
+            "es",
+            "en",
+        );
+
+        assert_eq!(source_lang, "es");
+        assert_eq!(target_lang, "en");
+        assert!(
+            validate_translation_result(
+                "Hola, ¿cómo estás?",
+                &translated,
+                &source_lang,
+                &target_lang,
+                "es",
+                "en"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn validation_accepts_english_to_spanish_translation() {
+        let (translated, source_lang, target_lang) = parse_translation_response(
+            r#"{"translated":"Hola, ¿cómo estás?","source_lang":"en"}"#,
+            "Hello, how are you?",
+            "es",
+            "en",
+        );
+
+        assert_eq!(source_lang, "en");
+        assert_eq!(target_lang, "es");
+        assert!(
+            validate_translation_result(
+                "Hello, how are you?",
+                &translated,
+                &source_lang,
+                &target_lang,
+                "es",
+                "en"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn validation_rejects_untranslated_spanish_output_for_spanish_to_english() {
+        assert!(
+            validate_translation_result(
+                "Hola, ¿cómo estás?",
+                "Hola, ¿cómo estás?",
+                "es",
+                "en",
+                "es",
+                "en"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn dominant_lang_es_en_picks_higher_marker_count() {
+        assert_eq!(dominant_lang_es_en("Hola, ¿cómo estás?"), Some("es"));
+        assert_eq!(dominant_lang_es_en("Hello, how are you?"), Some("en"));
+        assert_eq!(dominant_lang_es_en("Mario"), None);
     }
 
     #[test]
