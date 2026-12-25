@@ -267,8 +267,8 @@ const SPANISH_MARKERS: &[&str] = &[
 const ENGLISH_MARKERS: &[&str] = &[
     "the", "is", "are", "and", "of", "to", "you", "in", "it", "that", "was", "for", "on", "with",
     "as", "this", "but", "his", "her", "they", "have", "has", "had", "not", "what", "when",
-    "where", "how", "why", "who", "hello", "hi", "thanks", "thank", "good", "morning", "yes",
-    "we", "he", "she", "am", "do", "does", "did", "will", "would", "can", "could",
+    "where", "how", "why", "who", "hello", "hi", "thanks", "thank", "good", "morning", "yes", "we",
+    "he", "she", "am", "do", "does", "did", "will", "would", "can", "could",
 ];
 
 fn count_markers(text: &str, markers: &[&str]) -> usize {
@@ -310,10 +310,7 @@ fn dominant_lang_by_script(text: &str, lang_a: &str, lang_b: &str) -> Option<Str
         );
     }
     if latin >= 4 && japanese == 0 && cyrillic == 0 {
-        let is_es_en_pair = matches!(
-            (lang_a, lang_b),
-            ("es", "en") | ("en", "es")
-        );
+        let is_es_en_pair = matches!((lang_a, lang_b), ("es", "en") | ("en", "es"));
         if is_es_en_pair {
             return dominant_lang_es_en(text).map(str::to_owned);
         }

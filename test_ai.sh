@@ -1,25 +1,39 @@
 #!/bin/bash
+# Set GUILD_ID and API_ADMIN_TOKEN in the environment. BASE_URL is optional.
+set +x
+set -euo pipefail
 
-# Script de prueba rápida para el endpoint de IA
-# Uso: ./test_ai.sh [guild_id]
+fail() {
+    printf '%s\n' "$1" >&2
+    exit 1
+}
 
-GUILD_ID=${1:-"1314286221891207211"}
-BASE_URL="http://localhost:8080"
+[[ ${GUILD_ID:-} =~ ^[1-9][0-9]{0,19}$ ]] || fail 'Set a numeric GUILD_ID.'
+[[ ${API_ADMIN_TOKEN:-} =~ ^[[:graph:]]+$ ]] || fail 'Set API_ADMIN_TOKEN without whitespace.'
+export -n API_ADMIN_TOKEN
+base_url=${BASE_URL:-http://localhost:8080}
+[[ $base_url =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ ||
+   $base_url =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?/?$ ]] ||
+    fail 'Use an HTTPS origin or local HTTP origin for BASE_URL.'
 
-echo "🧪 Probando endpoint de IA..."
-echo "Guild ID: $GUILD_ID"
-echo ""
+# Read the header from stdin to keep the token out of process arguments.
+response=$(
+    printf 'Authorization: Bearer %s\n' "$API_ADMIN_TOKEN" |
+        curl -q --silent --max-time 120 --header @- \
+            --header 'Content-Type: application/json' \
+            --data '{"analysis_type":"audit_analysis","max_tokens":1000,"temperature":0.7}' \
+            --write-out '\n%{http_code}' \
+            "${base_url%/}/guilds/$GUILD_ID/ai/analyze-audit"
+) || fail 'Audit request failed.'
 
-echo "📡 Enviando request..."
-curl -X POST "$BASE_URL/guilds/$GUILD_ID/ai/analyze-audit" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "analysis_type": "audit_analysis",
-    "max_tokens": 1000,
-    "temperature": 0.7
-  }' \
-  -w "\n\n⏱️  Status: %{http_code}\n⏱️  Tiempo: %{time_total}s\n" \
-  -s | jq '.' 2>/dev/null || cat
+status=${response##*$'\n'}
+[[ $status =~ ^[0-9]{3}$ ]] || fail 'Missing HTTP status.'
+[[ $status == 2?? ]] || fail "Audit request failed (HTTP $status)."
+printf '%s' "${response%$'\n'*}" | jq -es '
+    length == 1 and (.[0] |
+        .error == null and
+        (.analysis.analysis | type == "string" and test("\\S")) and
+        (.audit_summary.total_findings | type == "number"))
+' >/dev/null 2>&1 || fail 'Invalid audit response. Check the API and jq installation.'
 
-echo ""
-echo "✅ Prueba completada"
+printf 'Audit analysis succeeded (HTTP %s).\n' "$status"

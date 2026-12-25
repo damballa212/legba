@@ -222,8 +222,7 @@ async fn process_inbound_message(
         }
         InboundTelegramContent::Mention(question) => {
             let response = answer_bilingual(&state.config, &question, &lang_a, &lang_b).await?;
-            let text_reply =
-                mention_reply_text(&lang_a, &lang_b, &response, &inbound.display_name);
+            let text_reply = mention_reply_text(&lang_a, &lang_b, &response, &inbound.display_name);
             telegram
                 .send_message(TelegramSendMessageRequest::translation_reply(
                     inbound.chat_id,

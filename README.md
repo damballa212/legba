@@ -1,124 +1,81 @@
-<div align="center">
+# Quip
 
-# legba
+Quip helps people who speak different languages follow the same conversation in Discord and Telegram. It translates eligible messages automatically using a language pair saved in PostgreSQL.
 
-**Real-time bilingual translation for Discord and Telegram, plus an AI chat assistant — one Rust binary, no bot framework.**
+- **Discord** translates in enabled server channels. For text, Quip attempts to delete the original and post a translation embed. Voice translations appear as replies.
+- **Telegram** replies to messages in allowed chats and keeps the originals. Each chat uses one language pair. See the [Telegram guide](docs/telegram-implementation.md).
+- **Optional features** include voice transcription, synthesized speech, bilingual answers to bot mentions and web search for those answers. Availability depends on the configured providers.
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org)
-[![Axum](https://img.shields.io/badge/axum-0.8-black.svg)](https://github.com/tokio-rs/axum)
-[![twilight-gateway](https://img.shields.io/badge/twilight--gateway-0.17-9146FF.svg)](https://github.com/twilight-rs/twilight)
-
-</div>
-
-Named after **Papa Legba**, the Vodou loa who stands at the crossroads and interprets between worlds — the one who lets a message pass from one language, one platform, to another.
-
-## Table of contents
-
-- [What it does](#what-it-does)
-- [Architecture](#architecture)
-- [Quickstart](#quickstart)
-- [Configuration](#configuration)
-- [Using it in Discord](#activating-translation-in-a-discord-channel)
-- [Deployment](#deployment)
-- [Verification](#verification)
-- [License](#license)
-
-## What it does
-
-| | |
-|---|---|
-| 🌐 **Passive channel translation** | Every message in a configured Discord channel or Telegram chat is translated into the other language(s) automatically. Discord replaces the original in place (reply threads preserved); Telegram replies. |
-| 🎙️ **Voice note translation** | Audio attachments are transcribed (Whisper) and translated the same way, with a synthesized voice reply posted back where supported. |
-| 💬 **`@mention` chat** | Mention the bot with a question in either platform — it answers in both configured languages, with optional live web search context (Tavily) and a real server-clock "now," not a guess. |
-| ⚙️ **Per-channel config, zero redeploys** | `!aiadmin translation activate/deactivate/status` (admin-only) turns translation on/off and sets languages per Discord channel, persisted in Postgres. |
-| 🗣️ **10 languages** | Spanish, Japanese, Russian, Kyrgyz, English, Portuguese, French, German, Chinese, Korean. |
-| 🔁 **Fallback chain** | Primary model → up to two fallback models/providers, so one rate-limited provider doesn't take the bot offline. |
-
-## Architecture
-
-One binary, two long-running tasks racing under `tokio::select!` — if either dies, the process exits and lets the platform's restart policy bring it back clean:
-
-```mermaid
-flowchart LR
-    subgraph legba["legba (single process)"]
-        direction TB
-        HTTP["Axum HTTP server<br/>health · Telegram webhook · admin REST API"]
-        GW["Discord Gateway client<br/>twilight-gateway, no serenity"]
-        CORE["core::translation / core::chat<br/>shared pipeline, platform-agnostic"]
-        HTTP --> CORE
-        GW --> CORE
-    end
-
-    Discord(("Discord")) <-->|WebSocket| GW
-    Telegram(("Telegram")) <-->|webhook POST| HTTP
-    CORE --> LLM[["OpenAI-compatible API<br/>OpenRouter / OpenAI / Gemini"]]
-    CORE --> DB[("Postgres")]
-```
-
-Translation, chat, and voice all funnel through the same `core` pipeline regardless of which platform triggered them — Discord and Telegram are thin adapters over identical business logic, not two separate implementations.
-
-```
-src/
-├── core/                  # Translation pipeline, chat, auth, config, DB, Telegram/Discord clients
-├── app/                   # AppState + Axum router wiring
-├── interfaces/
-│   ├── http/               # REST endpoints (guilds, plans, audit, chat, transcribe, agent...)
-│   ├── telegram/            # Webhook handler
-│   └── discord_gateway/       # Gateway event loop, !aiadmin commands, permission checks
-└── main.rs
-```
+One Rust process serves HTTP and optionally runs the Discord Gateway. The platforms share translation and chat logic. Discord server administration stays on Discord.
 
 ## Quickstart
 
-Requires Rust (stable) and a Postgres database.
+For a local HTTP check, use stable Rust with Cargo and PostgreSQL. From the checkout root, create a local environment file if needed.
 
-```bash
-git clone https://github.com/damballa212/legba.git
-cd legba
-cp .env.example .env   # fill in DATABASE_URL, DISCORD_BOT_TOKEN, API_ADMIN_TOKEN at minimum
-docker compose up -d postgres   # or point DATABASE_URL at any Postgres instance
-cargo run
+```sh
+cp -n .env.example .env
 ```
 
-Migrations run automatically on startup. The Discord Gateway connects automatically unless `DISCORD_GATEWAY_ENABLED=false`.
+1. Set `DATABASE_URL` to a development database. To use the bundled database, run `docker compose up -d postgres` and wait for it to become healthy. Match the connection settings in [docker-compose.yml](docker-compose.yml).
+2. Set a private `API_ADMIN_TOKEN` for the admin API. Startup also requires a nonempty `DISCORD_BOT_TOKEN`. For HTTP-only development, use a placeholder and set `DISCORD_GATEWAY_ENABLED=false`.
+3. Set `APP_HOST=127.0.0.1` and `APP_PORT=8080`. Leave `AI_ENABLED=false` and the Telegram token unset for this check. Keep credentials out of version control.
 
-> [!IMPORTANT]
-> Enable **Message Content Intent** for your bot in the [Discord Developer Portal](https://discord.com/developers/applications) (Bot settings → Privileged Gateway Intents). Without it, every message arrives with empty content and nothing gets translated.
+Run `cargo run`. Quip applies database migrations on startup. From another terminal, run the following check.
+
+```sh
+curl -fsS http://127.0.0.1:8080/health
+```
+
+Expect `{"status":"ok","service":"legba"}`. This checks HTTP liveness only.
 
 ## Configuration
 
-Full reference in [`.env.example`](.env.example). The essentials:
+Use [the environment template](.env.example) as a starting point. [AppConfig](src/core/config.rs) defines the defaults. Restart Quip after changing environment variables.
 
-| Variable | Required | Purpose |
-|---|---|---|
-| `DATABASE_URL` | yes | Postgres connection string |
-| `DISCORD_BOT_TOKEN` | yes | Discord bot token |
-| `API_ADMIN_TOKEN` | yes | Bearer token protecting the admin REST API |
-| `AI_ENABLED` + `OPENAI_API_KEY` | for chat/AI features | Any OpenAI-compatible provider (OpenRouter recommended for multi-provider access with one key) |
-| `TELEGRAM_BOT_TOKEN` + `TELEGRAM_WEBHOOK_SECRET` | optional | Enables the Telegram companion bot |
-| `TRANSLATION_MODEL` / `TRANSLATION_FALLBACK_MODEL` / `TRANSLATION_FALLBACK2_MODEL` | optional | Translation-specific model chain; falls back to `AI_MODEL` if unset |
-| `TAVILY_API_KEY` | optional | Live web search context for `@mention` chat answers |
+| Feature | Settings |
+| --- | --- |
+| Text translation and mention answers | Set `AI_ENABLED=true` and configure `OPENAI_API_KEY`, `AI_BASE_URL` and `AI_MODEL` for a compatible provider. |
+| Provider overrides | Translation and mention answers use `TRANSLATION_API_KEY`, `TRANSLATION_BASE_URL` and `TRANSLATION_MODEL` in preference to the shared settings. |
+| Optional retries | Set a model for each additional provider using `TRANSLATION_FALLBACK_MODEL` or `TRANSLATION_FALLBACK2_MODEL`. Configure the corresponding `_BASE_URL` and `_API_KEY` as needed. |
+| Voice | Transcription can use the translation provider or separate `WHISPER_API_KEY`, `WHISPER_BASE_URL` and `WHISPER_MODEL` settings. Synthesized voice replies require speech support and `ffmpeg` for OGG conversion. |
+| Web search | Set `TAVILY_API_KEY` to add search context to mention answers. |
+| Telegram | Configure the [webhook and chat access](docs/telegram-implementation.md#setup) independently of the Discord Gateway. |
 
-## Activating translation in a Discord channel
+Remove unused model and base URL assignments from the template when relying on defaults. An empty value can override the inherited setting.
 
-As a server admin, in the channel you want translated:
+## Discord commands
 
-```
-!aiadmin translation activate es ja
-```
+Set a valid `DISCORD_BOT_TOKEN`, enable **Message Content Intent** in the Discord Developer Portal and set `DISCORD_GATEWAY_ENABLED=true` (the default). Enable the text provider above for translation.
 
-Spanish also works (`traduccion activar`/`desactivar`/`estado` — the original commands, still what production runs on) — both forms map to the same underlying logic, not two separate implementations. Optional extra languages: `!aiadmin translation activate #channel es ja ru`. Check status with `!aiadmin translation status`, disable with `!aiadmin translation deactivate`. Reply text is always in Spanish regardless of which command language you used.
+| Command | Effect | Who can use it |
+| --- | --- | --- |
+| `!aiadmin translation activate es ja` | Enable Spanish and Japanese in this channel. These are also the defaults when both codes are omitted. | Server admins |
+| `!aiadmin translation status` | List enabled channels and languages across the server. | Server members |
+| `!aiadmin translation deactivate` | Disable translation in this channel. | Server admins |
 
-## Deployment
+To target another channel, insert a Discord channel mention immediately after `activate` or `deactivate`. For example, `!aiadmin translation activate <#123456789> es ja ru` adds Russian as an extra language. Replace the example mention with the actual channel.
 
-Ships clean with [Nixpacks](https://nixpacks.com) — no Dockerfile needed. Tested on [Coolify](https://coolify.io); should work on any Nixpacks-compatible platform. Exposes `/health` for liveness checks. `docker-compose.yml` is dev-only (local Postgres); production is expected to point at a managed Postgres (this project runs against [Neon](https://neon.tech)).
+Spanish aliases are `traduccion` or `traducción` with `activar`, `estado` or `desactivar`. Command replies are in Spanish.
+
+## Legba compatibility
+
+Quip is the product name. Keep these existing identifiers stable for their consumers.
+
+| Identifier | Compatibility reason |
+| --- | --- |
+| `legba` in Cargo.toml and Cargo.lock | Cargo package, crate imports in the binary and tests, and executable name used by launch commands. |
+| `service: "legba"` in [health](src/interfaces/http/health.rs) | HTTP response checked by [the API test](tests/phase1.rs) and available to monitoring clients. |
+| `legba/0.1` in the [Discord client](src/core/discord.rs) | Existing HTTP User-Agent sent to Discord. |
+| `legba` and `legba-postgres` in local setup | Database and container names referenced by Compose, its health check and local connection settings. |
+| `legba` in log filters and startup output | Rust logging targets and the existing startup message used to identify the process. |
 
 ## Verification
 
-```bash
-./verify.sh   # fmt --check, test, clippy -D warnings, check
-```
+Use stable Rust with rustfmt and Clippy, Python 3.10+, cargo-audit 0.23.0 and an empty **disposable** PostgreSQL database. Supply `TEST_DATABASE_URL` in the shell. Tests run migrations and write sample data. They never fall back to the application's `DATABASE_URL`.
+
+Run [`./verify.sh`](./verify.sh) for formatting, compilation, strict Clippy, PR checklist tests, the Rust suite and [dependency review](docs/dependency-review.md). CI uses the same script with an ephemeral PostgreSQL 17 service. The three live provider tests remain opt-in and require dedicated credentials.
+
+Each pull request should reference [the roadmap](https://github.com/damballa212/legba/issues/1), identify its primary task and include the completed [checklist](.github/PULL_REQUEST_TEMPLATE.md). List additional task IDs in the description. The checklist job checks structure and completion. Reviewers verify the evidence.
 
 ## License
 

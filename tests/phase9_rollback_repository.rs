@@ -1,31 +1,14 @@
-use legba::core::{
-    db::run_migrations,
-    plans::{
-        ActionKind, ExecutionStepStatus, Plan, PlanStatus, PlannedAction, RollbackAction,
-        RollbackType, load_execution_steps, save_execution_steps, save_plan,
-    },
+use legba::core::plans::{
+    ActionKind, ExecutionStepStatus, Plan, PlanStatus, PlannedAction, RollbackAction, RollbackType,
+    load_execution_steps, save_execution_steps, save_plan,
 };
-use sqlx::postgres::PgPoolOptions;
+mod common;
+use common::test_pool;
 use uuid::Uuid;
-
-async fn test_pool() -> Option<sqlx::PgPool> {
-    dotenvy::dotenv().ok();
-    let database_url = std::env::var("DATABASE_URL").ok()?;
-    let pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&database_url)
-        .await
-        .ok()?;
-    run_migrations(&pool).await.ok()?;
-    Some(pool)
-}
 
 #[tokio::test]
 async fn execution_steps_round_trip_with_rollback_payloads() {
-    let Some(pool) = test_pool().await else {
-        eprintln!("skipping db-backed rollback repository test: DATABASE_URL unavailable");
-        return;
-    };
+    let pool = test_pool().await;
 
     let action = PlannedAction::new(ActionKind::CreateCategory {
         name: format!("rollback-test-{}", Uuid::new_v4()),

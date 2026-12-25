@@ -1,88 +1,33 @@
-# Telegram ES/RU Companion Bot Implementation
+# Quip on Telegram
 
-## Goal
+Quip translates messages in allowed Telegram chats using a webhook. It replies to the original message and leaves it in place. Spanish and Russian are the default pair.
 
-Add Telegram support to the existing Rust backend for a private group with two people and the bot. The bot translates Spanish and Russian text/voice messages in place without deleting originals.
+## Setup
 
-This is not a port of the Discord administration product. Discord-specific guild, category, channel, role, permission, plan, and rollback behavior stays Discord-only.
+1. Complete the [local setup](../README.md#quickstart) and [enable the text provider](../README.md#configuration). Telegram works with the Discord Gateway disabled.
+2. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET`. Set `TELEGRAM_ALLOWED_CHAT_IDS` to a comma-separated list of numeric chat IDs, preserving any minus signs.
+3. Keep `TELEGRAM_ALLOW_ALL_CHATS=false` to use the list. An empty list admits no chats by default. Setting this flag to `true` admits every chat regardless of the list.
+4. Start Quip with these settings. Register the public HTTPS URL ending in `/telegram/webhook` through Telegram's `setWebhook`. Set `secret_token` to the same value as `TELEGRAM_WEBHOOK_SECRET`. Quip checks the `X-Telegram-Bot-Api-Secret-Token` header on incoming POST requests.
 
-## UX
+Quip receives updates through the webhook only. The bot must receive ordinary messages in the chat for automatic translation.
 
-- Incoming Spanish text gets a reply containing only the Russian translation:
-  `🇷🇺 <translation>`
-- Incoming Russian text gets a reply containing only the Spanish translation:
-  `🇪🇸 <translation>`
-- Voice messages are downloaded from Telegram, transcribed with the existing Whisper path, translated, then replied to with:
-  - compact text transcript/translation
-  - generated translated voice message when TTS succeeds
-- The original user message is never deleted.
-- Telegram replies use `reply_parameters.message_id` so the translation remains attached to the original message.
-- Translations are sent with `disable_notification=true` to avoid doubling notification sound.
+## Chat commands
 
-## Telegram API Facts Used
+Any participant in an allowed chat can use these commands. Replies are in Spanish.
 
-Source: Telegram Bot API, checked on 2026-06-23.
+| Command | Result |
+| --- | --- |
+| `!aiadmin translation status` | Show the saved pair or the default `es` and `ru`. |
+| `!aiadmin translation activate es ja` | Save Spanish and Japanese for this chat. Both language codes are required. |
+| `!aiadmin traduccion activar es ru` | Set the pair back to Spanish and Russian. |
 
-- Updates are received either by `getUpdates` or webhooks, not both. This backend uses webhooks because it already exposes Axum HTTP routes.
-- `setWebhook` can include `secret_token`; Telegram then sends it in the `X-Telegram-Bot-Api-Secret-Token` header.
-- `sendMessage` accepts `chat_id`, `text`, `disable_notification`, and `reply_parameters`.
-- Voice files are exposed as `Message.voice.file_id`.
-- `getFile` resolves a `file_id` to a `file_path`.
-- Bot file downloads use `https://api.telegram.org/file/bot<TOKEN>/<file_path>`.
-- `sendVoice` is the correct method for voice-note output. Telegram expects OGG/Opus, MP3, or M4A for voice-style playback.
+Spanish aliases include `traduccion` and `traducción`, with `activar` and `estado`. Telegram has no `deactivate` command, channel selector or extra languages. Chat access is controlled by the environment settings above.
 
-## Backend Shape
+## Message handling
 
-New modules:
+- **Text** receives a compact translation with a language flag or a globe. With the default pair, Spanish gets a Russian reply and Russian gets a Spanish reply.
+- **Voice notes** go through transcription and translation. Quip sends the transcript and translation as text and can send a translated voice note when speech synthesis and conversion succeed.
+- **Mentions** such as `@BotUsername question` request a bilingual answer. Quip looks up its username with `getMe` at startup. If the lookup fails, mention detection is unavailable.
+- **Bot messages** are ignored. Translation replies use `reply_parameters.message_id` and `disable_notification=true`.
 
-- `src/core/telegram/models.rs`
-  - JSON types for `Update`, `Message`, `Chat`, `User`, `Voice`, and `File`.
-- `src/core/telegram/client.rs`
-  - Minimal `reqwest` wrapper for `getFile`, file download, `sendMessage`, and `sendVoice`.
-- `src/core/telegram/mod.rs`
-  - Public exports and pure helpers for formatting and message extraction.
-- `src/interfaces/telegram/mod.rs`
-  - Axum webhook handler.
-
-Router:
-
-- Add `POST /telegram/webhook`.
-- This route is not protected by `API_ADMIN_TOKEN`.
-- It is protected by Telegram's webhook secret header.
-
-Config:
-
-- `TELEGRAM_BOT_TOKEN` optional. Telegram route returns a config error if invoked without it.
-- `TELEGRAM_WEBHOOK_SECRET` required when handling the webhook.
-- `TELEGRAM_ALLOWED_CHAT_IDS` optional comma-separated allowlist. Empty means no allowlist.
-- Default Telegram language pair is fixed to `es` and `ru`.
-
-## Security Rules
-
-- Reject webhook requests without exact `X-Telegram-Bot-Api-Secret-Token`.
-- If `TELEGRAM_ALLOWED_CHAT_IDS` is configured, ignore or reject all other chat IDs.
-- Ignore messages sent by bots to prevent loops.
-- Do not log bot tokens, file download URLs, or message bodies at high detail.
-- Do not delete user messages.
-- Keep Telegram output plain text. No `parse_mode` is needed for the compact emoji format.
-
-## Reused Existing Code
-
-- `core::translation::prompt::build_messages`
-- `core::translation::history::{get_history, get_speakers, push_history, update_speaker}`
-- `interfaces::http::translate::{call_with_fallback, parse_translation_response}`
-- `interfaces::http::transcribe::call_whisper`
-- Audio TTS/OGG conversion extracted from `interfaces::http::transcribe` into reusable public-in-crate helpers.
-
-## Tests
-
-Required focused tests:
-
-- Parse Telegram text update into a translatable inbound message.
-- Ignore bot-authored messages.
-- Format compact translations as `🇷🇺 ...` and `🇪🇸 ...`.
-- Verify webhook secret acceptance/rejection.
-- Verify allowed chat ID parsing and matching.
-- Verify Telegram `sendMessage` payload includes `reply_parameters` and `disable_notification`.
-
-Network calls to Telegram and AI providers are not made in tests.
+The [webhook handler](../src/interfaces/telegram/mod.rs) reads the chat pair from PostgreSQL and falls back to the default if the lookup fails or no pair exists. The [command parser](../src/interfaces/telegram/commands.rs) handles changes. The [Telegram client](../src/core/telegram/client.rs) downloads voice notes and sends replies.

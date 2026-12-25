@@ -12,10 +12,11 @@ pub struct ChatConfig {
 
 /// Fetch a chat's configured language pair, if it has ever been set.
 pub async fn get(pool: &PgPool, chat_id: i64) -> AppResult<Option<ChatConfig>> {
-    let row = sqlx::query("SELECT chat_id, lang_a, lang_b FROM telegram_chat_config WHERE chat_id = $1")
-        .bind(chat_id)
-        .fetch_optional(pool)
-        .await?;
+    let row =
+        sqlx::query("SELECT chat_id, lang_a, lang_b FROM telegram_chat_config WHERE chat_id = $1")
+            .bind(chat_id)
+            .fetch_optional(pool)
+            .await?;
 
     Ok(row.map(|r| ChatConfig {
         chat_id: r.get("chat_id"),

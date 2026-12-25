@@ -70,13 +70,12 @@ pub fn extract_inbound_message(
             }
             _ => InboundTelegramContent::Text(text.to_owned()),
         }
-    } else if let Some(voice) = message.voice.as_ref() {
+    } else {
+        let voice = message.voice.as_ref()?;
         InboundTelegramContent::Voice {
             file_id: voice.file_id.clone(),
             mime_type: voice.mime_type.clone(),
         }
-    } else {
-        return None;
     };
 
     Some(InboundTelegramMessage {

@@ -6,7 +6,8 @@ use legba::core::{
         validation::validate_translation_result,
     },
 };
-use sqlx::postgres::PgPoolOptions;
+mod common;
+use common::test_pool;
 
 struct LiveCase {
     name: &'static str,
@@ -55,18 +56,18 @@ async fn live_translation_matrix_validates_target_language() {
 
     let speakers = vec![
         Speaker {
-            user_id: "marlon".to_owned(),
-            display_name: "Marlon Pernia".to_owned(),
+            user_id: "es-speaker".to_owned(),
+            display_name: "Sol Demo".to_owned(),
             lang: "es".to_owned(),
         },
         Speaker {
             user_id: "ru-speaker".to_owned(),
-            display_name: "Ди".to_owned(),
+            display_name: "Луч".to_owned(),
             lang: "ru".to_owned(),
         },
         Speaker {
             user_id: "ja-speaker".to_owned(),
-            display_name: "かずき".to_owned(),
+            display_name: "ひかり".to_owned(),
             lang: "ja".to_owned(),
         },
     ];
@@ -74,74 +75,74 @@ async fn live_translation_matrix_validates_target_language() {
     let cases = [
         LiveCase {
             name: "spanish_to_russian",
-            input: "Si quieres me dices que no entendiste y vuelvo a explicarlo",
+            input: "Si quieres te explico las reglas del juego otra vez",
             lang_a: "es",
             lang_b: "ru",
-            user_id: "marlon",
-            username: "Marlon Pernia",
+            user_id: "es-speaker",
+            username: "Sol Demo",
             expected_target: "ru",
         },
         LiveCase {
             name: "russian_to_spanish",
-            input: "Хаха да ладно, забудем",
+            input: "Хаха, кот опять занял кресло",
             lang_a: "es",
             lang_b: "ru",
             user_id: "ru-speaker",
-            username: "Ди",
+            username: "Луч",
             expected_target: "es",
         },
         LiveCase {
             name: "spanish_to_japanese",
-            input: "Me imagino jajajaja",
+            input: "Ganó el gato jajajaja",
             lang_a: "es",
             lang_b: "ja",
-            user_id: "marlon",
-            username: "Marlon Pernia",
+            user_id: "es-speaker",
+            username: "Sol Demo",
             expected_target: "ja",
         },
         LiveCase {
             name: "japanese_to_spanish",
-            input: "大丈夫！わかるよ。プレイリストに入れてくれたんでしょ？",
+            input: "やった！青いチームが勝ったんでしょ？",
             lang_a: "es",
             lang_b: "ja",
             user_id: "ja-speaker",
-            username: "かずき",
+            username: "ひかり",
             expected_target: "es",
         },
         LiveCase {
             name: "spanish_speaker_practicing_russian_translates_back_to_spanish",
-            input: "Хаха да ладно, забудем",
+            input: "Хаха, кот опять занял кресло",
             lang_a: "es",
             lang_b: "ru",
-            user_id: "marlon",
-            username: "Marlon Pernia",
+            user_id: "es-speaker",
+            username: "Sol Demo",
             expected_target: "es",
         },
         LiveCase {
             name: "japanese_speaker_practicing_spanish_translates_back_to_japanese",
-            input: "Sí, me gusta mucho esa canción",
+            input: "Sí, me gusta mucho ese juego",
             lang_a: "es",
             lang_b: "ja",
             user_id: "ja-speaker",
-            username: "かずき",
+            username: "ひかり",
             expected_target: "ja",
         },
         LiveCase {
             name: "venezuelan_slang_to_russian",
-            input: "coño marico esa vaina está arrecha de pinga",
+            input: "marico ese juego está arrecho, de pinga",
             lang_a: "es",
             lang_b: "ru",
-            user_id: "marlon",
-            username: "Marlon Pernia",
+            user_id: "es-speaker",
+            username: "Sol Demo",
             expected_target: "ru",
         },
         LiveCase {
             name: "venezuelan_slang_to_japanese",
-            input: "njd chamo qué ladilla esa berrada",
+            input: "njd chamo qué ladilla perder el turno",
             lang_a: "es",
             lang_b: "ja",
-            user_id: "marlon",
-            username: "Marlon Pernia",
+            user_id: "es-speaker",
+            username: "Sol Demo",
             expected_target: "ja",
         },
     ];
@@ -200,36 +201,12 @@ async fn live_translation_matrix_validates_target_language() {
     }
 }
 
-async fn live_test_pool(db_url: &str) -> Option<sqlx::PgPool> {
-    let connect_fut = PgPoolOptions::new()
-        .max_connections(2)
-        .acquire_timeout(std::time::Duration::from_secs(5))
-        .connect(db_url);
-    let pool = tokio::time::timeout(std::time::Duration::from_secs(10), connect_fut)
-        .await
-        .ok()?
-        .ok()?;
-    // Verify connectivity with a simple query (migrations are pre-applied)
-    sqlx::query("SELECT 1").execute(&pool).await.ok()?;
-    Some(pool)
-}
-
 #[tokio::test]
 #[ignore = "calls live API + DB; run manually"]
 async fn service_translate_writes_accepted_audit_event_and_history() {
-    // Capture DATABASE_URL before dotenvy overwrites it with the local .env value
-    let db_url = std::env::var("DATABASE_URL").ok();
+    let pool = test_pool().await;
     dotenvy::dotenv().ok();
-    let db_url = db_url.or_else(|| std::env::var("DATABASE_URL").ok());
     let config = AppConfig::from_env().expect("valid env config");
-    let Some(db_url) = db_url else {
-        eprintln!("skipping: DATABASE_URL unavailable");
-        return;
-    };
-    let Some(pool) = live_test_pool(&db_url).await else {
-        eprintln!("skipping: could not connect to DATABASE_URL");
-        return;
-    };
 
     let channel_id = format!("svc-audit-test-{}", uuid::Uuid::new_v4());
 
@@ -294,18 +271,9 @@ async fn service_translate_writes_accepted_audit_event_and_history() {
 #[tokio::test]
 #[ignore = "calls live API + DB; run manually"]
 async fn service_translate_writes_history_only_for_accepted() {
-    let db_url = std::env::var("DATABASE_URL").ok();
+    let pool = test_pool().await;
     dotenvy::dotenv().ok();
-    let db_url = db_url.or_else(|| std::env::var("DATABASE_URL").ok());
     let config = AppConfig::from_env().expect("valid env config");
-    let Some(db_url) = db_url else {
-        eprintln!("skipping: DATABASE_URL unavailable");
-        return;
-    };
-    let Some(pool) = live_test_pool(&db_url).await else {
-        eprintln!("skipping: could not connect to DATABASE_URL");
-        return;
-    };
 
     let channel_id = format!("svc-history-test-{}", uuid::Uuid::new_v4());
 

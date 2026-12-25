@@ -224,20 +224,20 @@ fn dry_run_rename_note_contains_old_and_new_name() {
 #[test]
 fn dry_run_update_topic_uses_channel_name_and_spanish_copy() {
     let plan = make_plan(vec![ActionKind::UpdateTopic {
-        channel_id: "1505340602810765419".to_owned(),
+        channel_id: "1000000000000000001".to_owned(),
         old_topic: None,
-        new_topic: "Reglas oficiales que todos los miembros deben seguir.".to_owned(),
+        new_topic: "Rules for the demo game.".to_owned(),
     }]);
     let structure = GuildStructure {
         guild_id: "guild123".to_owned(),
-        guild_name: "Damballa".to_owned(),
+        guild_name: "Demo Guild".to_owned(),
         owner_id: "owner".to_owned(),
         bot_id: "bot".to_owned(),
         roles: vec![],
         categories: vec![],
         channels: vec![Channel {
-            id: "1505340602810765419".to_owned(),
-            name: "reglas".to_owned(),
+            id: "1000000000000000001".to_owned(),
+            name: "rules".to_owned(),
             channel_type: ChannelType::GuildText,
             position: 0,
             parent_id: None,
@@ -249,8 +249,8 @@ fn dry_run_update_topic_uses_channel_name_and_spanish_copy() {
     let result = dry_run_plan_with_structure(&plan, &structure);
     let note = &result.actions[0].note;
 
-    assert!(note.contains("#reglas"), "note: {note}");
-    assert!(!note.contains("1505340602810765419"), "note: {note}");
+    assert!(note.contains("#rules"), "note: {note}");
+    assert!(!note.contains("1000000000000000001"), "note: {note}");
     assert!(!note.contains("Would"), "note: {note}");
     assert!(!note.contains("Reversible"), "note: {note}");
 }
@@ -258,22 +258,22 @@ fn dry_run_update_topic_uses_channel_name_and_spanish_copy() {
 #[test]
 fn dry_run_refreshes_stale_stored_notes() {
     let mut plan = make_plan(vec![ActionKind::UpdateTopic {
-        channel_id: "1505340602810765419".to_owned(),
+        channel_id: "1000000000000000001".to_owned(),
         old_topic: None,
-        new_topic: "Reglas oficiales que todos los miembros deben seguir.".to_owned(),
+        new_topic: "Rules for the demo game.".to_owned(),
     }]);
     plan.actions[0].dry_run_note =
-        Some("Would update topic of channel 1505340602810765419 from (none).".to_owned());
+        Some("Would update topic of channel 1000000000000000001 from (none).".to_owned());
     let structure = GuildStructure {
         guild_id: "guild123".to_owned(),
-        guild_name: "Damballa".to_owned(),
+        guild_name: "Demo Guild".to_owned(),
         owner_id: "owner".to_owned(),
         bot_id: "bot".to_owned(),
         roles: vec![],
         categories: vec![],
         channels: vec![Channel {
-            id: "1505340602810765419".to_owned(),
-            name: "reglas".to_owned(),
+            id: "1000000000000000001".to_owned(),
+            name: "rules".to_owned(),
             channel_type: ChannelType::GuildText,
             position: 0,
             parent_id: None,
@@ -285,9 +285,9 @@ fn dry_run_refreshes_stale_stored_notes() {
     let result = dry_run_plan_with_structure(&plan, &structure);
     let note = &result.actions[0].note;
 
-    assert!(note.contains("#reglas"), "note: {note}");
+    assert!(note.contains("#rules"), "note: {note}");
     assert!(!note.contains("Would"), "note: {note}");
-    assert!(!note.contains("1505340602810765419"), "note: {note}");
+    assert!(!note.contains("1000000000000000001"), "note: {note}");
 }
 
 #[test]

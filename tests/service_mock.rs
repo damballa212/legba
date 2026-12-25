@@ -5,27 +5,12 @@ use legba::core::{
         TranslationValidationStatus, get_history, service,
     },
 };
-use sqlx::postgres::PgPoolOptions;
+mod common;
+use common::test_pool;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path},
 };
-
-async fn test_pool() -> Option<sqlx::PgPool> {
-    let db_url = std::env::var("DATABASE_URL").ok();
-    dotenvy::dotenv().ok();
-    let db_url = db_url.or_else(|| std::env::var("DATABASE_URL").ok())?;
-    let connect_fut = PgPoolOptions::new()
-        .max_connections(2)
-        .acquire_timeout(std::time::Duration::from_secs(5))
-        .connect(&db_url);
-    let pool = tokio::time::timeout(std::time::Duration::from_secs(10), connect_fut)
-        .await
-        .ok()?
-        .ok()?;
-    sqlx::query("SELECT 1").execute(&pool).await.ok()?;
-    Some(pool)
-}
 
 fn mock_config(mock_url: &str) -> AppConfig {
     AppConfig::from_pairs([
@@ -58,10 +43,7 @@ fn openai_chat_response(content: &str) -> serde_json::Value {
 
 #[tokio::test]
 async fn service_records_rejected_audit_when_model_returns_same_language() {
-    let Some(pool) = test_pool().await else {
-        eprintln!("skipping: DATABASE_URL unavailable");
-        return;
-    };
+    let pool = test_pool().await;
 
     let mock_server = MockServer::start().await;
 
@@ -130,10 +112,7 @@ async fn service_records_rejected_audit_when_model_returns_same_language() {
 
 #[tokio::test]
 async fn service_records_failed_audit_when_all_models_error() {
-    let Some(pool) = test_pool().await else {
-        eprintln!("skipping: DATABASE_URL unavailable");
-        return;
-    };
+    let pool = test_pool().await;
 
     let mock_server = MockServer::start().await;
 
@@ -186,10 +165,7 @@ async fn service_records_failed_audit_when_all_models_error() {
 
 #[tokio::test]
 async fn service_records_fallback_chain_when_primary_fails_and_fallback_succeeds() {
-    let Some(pool) = test_pool().await else {
-        eprintln!("skipping: DATABASE_URL unavailable");
-        return;
-    };
+    let pool = test_pool().await;
 
     let mock_server = MockServer::start().await;
 

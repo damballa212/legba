@@ -1,2 +1,20 @@
-/target
+/target/
+
+# Local settings and credentials
 .env
+.env.*
+!.env.example
+.envrc
+/.aws/
+/secrets/
+*.pem
+*.key
+
+# Local logs, database files and backups
+*.log
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.bak
+*.bak-*

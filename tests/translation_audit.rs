@@ -3,20 +3,9 @@ use legba::core::translation::{
     TranslationValidationStatus, get_speakers, update_speaker,
 };
 use serde_json::json;
-use sqlx::postgres::PgPoolOptions;
+mod common;
+use common::test_pool;
 use uuid::Uuid;
-
-async fn test_pool() -> Option<sqlx::PgPool> {
-    dotenvy::dotenv().ok();
-    let database_url = std::env::var("DATABASE_URL").ok()?;
-    let pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&database_url)
-        .await
-        .ok()?;
-    legba::core::db::run_migrations(&pool).await.ok()?;
-    Some(pool)
-}
 
 #[test]
 fn translation_event_new_sets_required_defaults() {
@@ -56,7 +45,7 @@ fn translation_event_builder_sets_metadata() {
         TranslationValidationStatus::Rejected,
     )
     .with_message("42")
-    .with_user("7", "Ди")
+    .with_user("7", "Луч")
     .with_output("Hola")
     .with_languages("ru", "es", "ru")
     .with_model("openai/gpt-4.1-mini")
@@ -69,7 +58,7 @@ fn translation_event_builder_sets_metadata() {
 
     assert_eq!(event.message_id.as_deref(), Some("42"));
     assert_eq!(event.user_id.as_deref(), Some("7"));
-    assert_eq!(event.display_name.as_deref(), Some("Ди"));
+    assert_eq!(event.display_name.as_deref(), Some("Луч"));
     assert_eq!(event.output_text.as_deref(), Some("Hola"));
     assert_eq!(event.source_lang.as_deref(), Some("ru"));
     assert_eq!(event.target_lang.as_deref(), Some("es"));
@@ -101,24 +90,21 @@ fn translation_audit_enums_serialize_to_schema_values() {
 
 #[tokio::test]
 async fn translation_event_repository_round_trips_recent_events() {
-    let Some(pool) = test_pool().await else {
-        eprintln!("skipping translation event repository test: DATABASE_URL unavailable");
-        return;
-    };
+    let pool = test_pool().await;
 
     let channel_id = format!("translation-audit-test-{}", Uuid::new_v4());
     let event = TranslationEvent::new(
         TranslationPlatform::Api,
         TranslationSourceType::Text,
         &channel_id,
-        "Me imagino jajaja",
+        "Ganó el gato jajaja",
         "es",
         "ru",
         TranslationValidationStatus::Accepted,
     )
     .with_message("message-1")
-    .with_user("user-1", "Marlon")
-    .with_output("Я так и представляю, ахахах")
+    .with_user("user-1", "Sol Demo")
+    .with_output("Кот победил, ахаха")
     .with_languages("es", "ru", "es")
     .with_model("test-model")
     .with_fallback_chain(json!([{"model": "test-model", "status": "accepted"}]))
@@ -138,15 +124,12 @@ async fn translation_event_repository_round_trips_recent_events() {
 
 #[tokio::test]
 async fn update_speaker_preserves_existing_home_language() {
-    let Some(pool) = test_pool().await else {
-        eprintln!("skipping update_speaker test: DATABASE_URL unavailable");
-        return;
-    };
+    let pool = test_pool().await;
 
     let channel_id = format!("speaker-preserve-test-{}", Uuid::new_v4());
 
     // First call: set home language to "es"
-    update_speaker(&pool, &channel_id, "user-1", "Marlon", "es")
+    update_speaker(&pool, &channel_id, "user-1", "Sol Demo", "es")
         .await
         .unwrap();
 
@@ -155,7 +138,7 @@ async fn update_speaker_preserves_existing_home_language() {
     assert_eq!(speakers[0].lang, "es");
 
     // Second call: user writes in Russian (practicing), but home lang should stay "es"
-    update_speaker(&pool, &channel_id, "user-1", "Marlon", "ru")
+    update_speaker(&pool, &channel_id, "user-1", "Sol Demo", "ru")
         .await
         .unwrap();
 
@@ -165,5 +148,5 @@ async fn update_speaker_preserves_existing_home_language() {
         speakers[0].lang, "es",
         "home language should be preserved on conflict, not overwritten to 'ru'"
     );
-    assert_eq!(speakers[0].display_name, "Marlon");
+    assert_eq!(speakers[0].display_name, "Sol Demo");
 }

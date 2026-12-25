@@ -12,30 +12,30 @@ fn telegram_text_update_extracts_group_message() {
             "from": {
                 "id": 10,
                 "is_bot": false,
-                "first_name": "Marlon",
-                "username": "marlon"
+                "first_name": "Sol Demo",
+                "username": "demo_player"
             },
             "chat": {
-                "id": -1001234567890i64,
+                "id": -1000000000001i64,
                 "type": "supergroup",
-                "title": "Privado"
+                "title": "Demo Group"
             },
             "date": 1760000000,
-            "text": "mañana puedes?"
+            "text": "¿jugamos mañana?"
         }
     }))
     .expect("fixture must deserialize");
 
     let inbound = extract_inbound_message(&update, None).expect("text message should be extracted");
 
-    assert_eq!(inbound.chat_id, -1001234567890);
+    assert_eq!(inbound.chat_id, -1000000000001);
     assert_eq!(inbound.message_id, 77);
     assert_eq!(inbound.message_date, Some(1760000000));
     assert_eq!(inbound.user_id, 10);
-    assert_eq!(inbound.display_name, "marlon");
+    assert_eq!(inbound.display_name, "demo_player");
     assert_eq!(
         inbound.content,
-        InboundTelegramContent::Text("mañana puedes?".to_owned())
+        InboundTelegramContent::Text("¿jugamos mañana?".to_owned())
     );
 }
 
@@ -46,7 +46,7 @@ fn telegram_extract_ignores_bot_authored_messages() {
         "message": {
             "message_id": 78,
             "from": { "id": 11, "is_bot": true, "first_name": "TranslatorBot" },
-            "chat": { "id": -1001234567890i64, "type": "supergroup" },
+            "chat": { "id": -1000000000001i64, "type": "supergroup" },
             "date": 1760000001,
             "text": "loop"
         }
@@ -65,10 +65,10 @@ fn telegram_extract_detects_mention_and_strips_it() {
             "from": {
                 "id": 10,
                 "is_bot": false,
-                "first_name": "Marlon",
-                "username": "marlon"
+                "first_name": "Sol Demo",
+                "username": "demo_player"
             },
-            "chat": { "id": -1001234567890i64, "type": "supergroup" },
+            "chat": { "id": -1000000000001i64, "type": "supergroup" },
             "date": 1760000002,
             "text": "@TranslatorBot que hora es en Tokio?"
         }
@@ -90,8 +90,8 @@ fn telegram_extract_is_case_insensitive_for_mentions() {
         "update_id": 1003,
         "message": {
             "message_id": 80,
-            "from": { "id": 10, "is_bot": false, "first_name": "Marlon" },
-            "chat": { "id": -1001234567890i64, "type": "supergroup" },
+            "from": { "id": 10, "is_bot": false, "first_name": "Sol Demo" },
+            "chat": { "id": -1000000000001i64, "type": "supergroup" },
             "date": 1760000003,
             "text": "@translatorbot hola"
         }
@@ -113,8 +113,8 @@ fn telegram_extract_treats_plain_text_as_translation_when_bot_username_known() {
         "update_id": 1004,
         "message": {
             "message_id": 81,
-            "from": { "id": 10, "is_bot": false, "first_name": "Marlon" },
-            "chat": { "id": -1001234567890i64, "type": "supergroup" },
+            "from": { "id": 10, "is_bot": false, "first_name": "Sol Demo" },
+            "chat": { "id": -1000000000001i64, "type": "supergroup" },
             "date": 1760000004,
             "text": "hola sin mencion"
         }
@@ -133,12 +133,12 @@ fn telegram_extract_treats_plain_text_as_translation_when_bot_username_known() {
 #[test]
 fn compact_translation_format_uses_target_language_flag_only() {
     assert_eq!(
-        format_compact_translation("ru", "ты завтра можешь?"),
-        "🇷🇺 ты завтра можешь?"
+        format_compact_translation("ru", "сыграем завтра?"),
+        "🇷🇺 сыграем завтра?"
     );
     assert_eq!(
-        format_compact_translation("es", "si, despues del trabajo"),
-        "🇪🇸 si, despues del trabajo"
+        format_compact_translation("es", "sí, después del juego"),
+        "🇪🇸 sí, después del juego"
     );
 }
 
@@ -151,9 +151,9 @@ fn webhook_secret_requires_exact_match() {
 
 #[test]
 fn allowed_chat_ids_parse_and_match_optional_allowlist() {
-    let allowlist = parse_allowed_chat_ids(" -1001234567890,42 ").expect("valid allowlist");
+    let allowlist = parse_allowed_chat_ids(" -1000000000001,42 ").expect("valid allowlist");
 
-    assert!(is_chat_allowed(-1001234567890, &allowlist, false));
+    assert!(is_chat_allowed(-1000000000001, &allowlist, false));
     assert!(is_chat_allowed(42, &allowlist, false));
     assert!(!is_chat_allowed(99, &allowlist, false));
 
@@ -165,11 +165,11 @@ fn allowed_chat_ids_parse_and_match_optional_allowlist() {
 #[test]
 fn send_message_payload_replies_silently_to_original_message() {
     let payload =
-        TelegramSendMessageRequest::translation_reply(-1001234567890, 77, "🇷🇺 ты завтра можешь?");
+        TelegramSendMessageRequest::translation_reply(-1000000000001, 77, "🇷🇺 сыграем завтра?");
     let value = serde_json::to_value(payload).expect("payload serializes");
 
-    assert_eq!(value["chat_id"], -1001234567890i64);
-    assert_eq!(value["text"], "🇷🇺 ты завтра можешь?");
+    assert_eq!(value["chat_id"], -1000000000001i64);
+    assert_eq!(value["text"], "🇷🇺 сыграем завтра?");
     assert_eq!(value["disable_notification"], true);
     assert_eq!(value["reply_parameters"]["message_id"], 77);
 }
