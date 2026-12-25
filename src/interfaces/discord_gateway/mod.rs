@@ -7,9 +7,8 @@ pub mod message_handler;
 pub mod permissions;
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashSet, VecDeque},
     sync::{Arc, RwLock},
-    time::{Duration, Instant},
 };
 
 use tokio::sync::Mutex as AsyncMutex;
@@ -19,7 +18,7 @@ use twilight_model::{
     gateway::payload::incoming::GuildCreate,
     id::{
         Id,
-        marker::{GuildMarker, MessageMarker, UserMarker},
+        marker::{MessageMarker, UserMarker},
     },
 };
 
@@ -28,21 +27,15 @@ use permissions::PermissionCache;
 
 /// How many recently-seen message IDs to remember for de-duplication.
 const DEDUP_CAPACITY: usize = 500;
-/// Minimum time between translated messages from the same user in one guild.
-const TRANSLATION_COOLDOWN: Duration = Duration::from_secs(1);
-
-type CooldownKey = (Id<GuildMarker>, Id<UserMarker>);
-
 /// Shared, mutable state for the lifetime of the gateway connection: the bot's
 /// own user id (known only after `Ready`), the role/permission cache, message
-/// de-duplication, and per-user cooldowns. Kept separate from [`AppState`]
+/// and message de-duplication. Kept separate from [`AppState`]
 /// because none of this is meaningful to the HTTP surface.
 pub struct GatewayRuntime {
     pub state: AppState,
     pub permissions: PermissionCache,
     bot_user_id: RwLock<Option<Id<UserMarker>>>,
     dedup: AsyncMutex<Dedup>,
-    cooldowns: AsyncMutex<HashMap<CooldownKey, Instant>>,
 }
 
 struct Dedup {
@@ -80,7 +73,6 @@ impl GatewayRuntime {
             permissions: PermissionCache::new(),
             bot_user_id: RwLock::new(None),
             dedup: AsyncMutex::new(Dedup::new()),
-            cooldowns: AsyncMutex::new(HashMap::new()),
         }
     }
 
@@ -91,19 +83,6 @@ impl GatewayRuntime {
     /// Returns `true` if this message id has not been processed yet.
     async fn claim_message(&self, id: Id<MessageMarker>) -> bool {
         self.dedup.lock().await.insert_if_new(id)
-    }
-
-    /// Returns `true` if this user is currently within the translation cooldown window.
-    async fn is_on_cooldown(&self, key: CooldownKey) -> bool {
-        let mut cooldowns = self.cooldowns.lock().await;
-        let now = Instant::now();
-        if let Some(last) = cooldowns.get(&key)
-            && now.duration_since(*last) < TRANSLATION_COOLDOWN
-        {
-            return true;
-        }
-        cooldowns.insert(key, now);
-        false
     }
 }
 
@@ -163,15 +142,43 @@ pub async fn run(state: AppState) -> AppResult<()> {
             Event::RoleUpdate(e) => runtime.permissions.upsert_role(e.guild_id, &e.role),
             Event::RoleDelete(e) => runtime.permissions.remove_role(e.guild_id, e.role_id),
             Event::MessageCreate(message_create) => {
-                let runtime = Arc::clone(&runtime);
-                tokio::spawn(async move {
-                    if message_handler::handle(&runtime, &message_create.0)
-                        .await
-                        .is_err()
-                    {
-                        warn!("gateway message handling failed");
-                    }
-                });
+                use crate::core::work::Kind;
+                let msg = message_create.0;
+                let Some(guild) = msg.guild_id else { continue };
+                if msg.author.bot {
+                    continue;
+                }
+                let kind = if runtime.bot_user_id().is_some_and(|id| {
+                    msg.content.contains(&format!("<@{id}>"))
+                        || msg.content.contains(&format!("<@!{id}>"))
+                }) {
+                    Kind::Mention
+                } else if msg.attachments.iter().any(|a| {
+                    a.content_type
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with("audio/"))
+                }) {
+                    Kind::Voice
+                } else {
+                    Kind::Translation
+                };
+                let job = Arc::clone(&runtime);
+                if !runtime.state.work.submit(
+                    format!("discord:{guild}"),
+                    crate::core::conversation::discord(
+                        &guild.to_string(),
+                        &msg.channel_id.to_string(),
+                    ),
+                    format!("discord:{}", msg.author.id),
+                    kind,
+                    async move {
+                        if message_handler::handle(&job, &msg).await.is_err() {
+                            warn!("gateway message handling failed");
+                        }
+                    },
+                ) {
+                    warn!("Discord event rejected by admission limits");
+                }
             }
             _ => {}
         }

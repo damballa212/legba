@@ -47,3 +47,7 @@ Before upgrading or shortening retention, review the cutoff and preserve a prote
 
 - To stop saving context, set `HISTORY_ENABLED=false` and restart Quip. To stop translation and bilingual AI requests, set `AI_ENABLED=false` and restart. Restore the previous valid retention setting to change future sweeps. Increasing it cannot recover deleted rows.
 - For a binary rollback, pause writes and test the previous release against an isolated, compatible database copy. The migration allows null event input and speaker names. Restoring the old constraints can fail on newer rows. Use a compatible pre-upgrade snapshot if necessary, reconcile later writes and respect prior erasure requests before resuming traffic. Older code may resume storing content.
+
+## Duplicate suppression
+
+The [delivery journal](delivery.md) retains a scoped conversation ID, the platform message ID, a claim identifier, state and timestamp. It contains no message text. It follows the same expiry window even if conversation memory is disabled. Include `message_delivery` when handling an authorized erasure, and consider the risk of accepting a replay after deletion. Profile and assistant preferences have a separate lifetime and are keyed by conversation.

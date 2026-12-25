@@ -76,23 +76,32 @@ pub async fn transcribe(
         && state.config.tts_credentials().is_some()
     {
         let speech = result.clone();
-        tokio::spawn(async move {
-            let Ok(channels) = discord.get_channels(&guild_id).await else {
-                return;
-            };
-            if channels.iter().any(|c| c.id == destination)
-                && voice::post_discord_reply(
-                    &state.config,
-                    &speech,
-                    &destination,
-                    body.message_id.as_deref(),
-                )
-                .await
-                .is_err()
-            {
-                tracing::warn!("TTS background task failed");
-            }
-        });
+        let work = state.work.clone();
+        if !work.submit(
+            format!("discord:{guild_id}"),
+            conversation::discord(&guild_id, &destination),
+            "api".into(),
+            crate::core::work::Kind::Voice,
+            async move {
+                let Ok(channels) = discord.get_channels(&guild_id).await else {
+                    return;
+                };
+                if channels.iter().any(|c| c.id == destination)
+                    && voice::post_discord_reply(
+                        &state.config,
+                        &speech,
+                        &destination,
+                        body.message_id.as_deref(),
+                    )
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("TTS background task failed");
+                }
+            },
+        ) {
+            tracing::warn!("Optional speech queue full");
+        }
     }
 
     Ok((

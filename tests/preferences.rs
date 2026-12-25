@@ -117,3 +117,57 @@ async fn profile_and_glossary_updates_stay_in_their_conversation() {
     call("glosario limpiar").await.unwrap();
     assert!(!call("glossary list").await.unwrap().contains("house"));
 }
+
+#[tokio::test]
+async fn mention_read_requires_the_correct_community_and_both_switches() {
+    use legba::core::{
+        conversation::discord, discord::channel_config, preferences::mention_languages,
+        telegram::telegram_context_id,
+    };
+    let pool = common::test_pool().await;
+    let id = Uuid::new_v4().to_string();
+    channel_config::upsert(&pool, &id, "guild", true, "es", "ja", &[])
+        .await
+        .unwrap();
+    let key = discord("guild", &id);
+    let chat = -((Uuid::new_v4().as_u128() % 1_000_000_000_000) as i64);
+    let tg = telegram_context_id(chat);
+    for scope in [&tg, &key] {
+        command(&pool, scope, "1", true, None, "assistant on")
+            .await
+            .unwrap();
+    }
+    assert!(
+        mention_languages(&pool, &key, Some(("guild", &id)), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for scope in [&tg, &key] {
+        command(&pool, scope, "1", true, None, "mentions on")
+            .await
+            .unwrap();
+    }
+    assert!(
+        mention_languages(&pool, &key, Some(("other", &id)), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        mention_languages(&pool, &key, Some(("guild", &id)), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .1,
+        "ja"
+    );
+    assert_eq!(
+        mention_languages(&pool, &tg, None, Some(chat))
+            .await
+            .unwrap()
+            .unwrap()
+            .1,
+        "ru"
+    );
+}

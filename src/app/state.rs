@@ -4,10 +4,12 @@ use crate::core::{
     config::AppConfig,
     discord::DiscordClient,
     errors::{AppError, AppResult},
+    work::Work,
 };
 
 #[derive(Clone)]
 pub struct AppState {
+    pub work: Work,
     pub config: AppConfig,
     pub db: Option<Pool<Postgres>>,
     pub discord: Option<DiscordClient>,
@@ -37,6 +39,7 @@ impl AppState {
             .map(|token| DiscordClient::new(token.expose_secret().to_owned()))
             .transpose()?;
         Ok(Self {
+            work: Work::default(),
             config,
             db,
             discord,

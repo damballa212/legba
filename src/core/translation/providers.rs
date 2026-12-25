@@ -114,6 +114,11 @@ impl<'a> Providers<'a> {
                     continue;
                 }
                 seen.push(target.clone());
+                info!(
+                    slot = seen.len(),
+                    fallback = seen.len() > 1,
+                    "provider selected"
+                );
                 match request(*slot, target.0, protocol, messages, task)
                     .await
                     .and_then(&parse)
@@ -408,6 +413,7 @@ async fn request(
             .deadline()
             .checked_sub(t0.elapsed())
             .ok_or_else(|| AppError::Discord("Provider deadline exceeded".to_owned()))?;
+        info!(retry = retried, "provider attempt");
         let result = authenticated(client(), url.clone(), native, slot.api_key)?
             .timeout(remaining)
             .json(&payload)
@@ -438,9 +444,10 @@ async fn request(
             response.status().as_u16()
         )));
     }
-    let raw: Value = response
-        .json()
+    let bytes = crate::core::audio::read_bounded(response, 512 * 1024)
         .await
+        .map_err(|_| AppError::Discord("Invalid provider response".into()))?;
+    let raw: Value = serde_json::from_slice(&bytes)
         .map_err(|_| AppError::Discord("Invalid provider response".to_owned()))?;
     let content = if native {
         &raw["candidates"][0]["content"]["parts"][0]["text"]

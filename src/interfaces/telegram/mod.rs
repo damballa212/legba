@@ -48,6 +48,18 @@ fn reply(chat_id: i64, message_id: i64, mut text: String) -> TelegramSendMessage
     TelegramSendMessageRequest::translation_reply(chat_id, message_id, text)
 }
 
+async fn deliver(
+    claim: &crate::core::delivery::Claim,
+    send: impl Future<Output = Result<(), AppError>>,
+) -> Result<(), AppError> {
+    if !claim.begin_send().await? {
+        return Err(AppError::Validation("Delivery claim expired".into()));
+    }
+    let result = send.await;
+    claim.finish(result.is_ok()).await?;
+    result
+}
+
 async fn deliver_voice_reply(
     written: impl Future<Output = Result<(), AppError>>,
     voice: impl Future<Output = Result<(), AppError>>,
@@ -103,11 +115,27 @@ pub async fn telegram_webhook(
         )));
     }
 
-    tokio::spawn(async move {
-        if process_inbound_message(state, inbound).await.is_err() {
-            warn!("Telegram message processing failed");
-        }
-    });
+    use crate::core::work::Kind;
+    let kind = match &inbound.content {
+        InboundTelegramContent::Text(_) => Kind::Translation,
+        InboundTelegramContent::Voice { .. } => Kind::Voice,
+        InboundTelegramContent::Mention(_) => Kind::Mention,
+    };
+    let channel = telegram_context_id(inbound.chat_id);
+    let job = state.clone();
+    if !state.work.submit(
+        channel.clone(),
+        channel,
+        format!("telegram:{}", inbound.user_id),
+        kind,
+        async move {
+            if process_inbound_message(job, inbound).await.is_err() {
+                warn!("Telegram message processing failed");
+            }
+        },
+    ) {
+        return Ok((StatusCode::TOO_MANY_REQUESTS, Json(json!({"ok":false}))));
+    }
 
     Ok((StatusCode::OK, Json(json!({ "ok": true }))))
 }
@@ -140,6 +168,15 @@ async fn process_inbound_message(
         let Some(pool) = state.db.as_ref() else {
             return Ok(());
         };
+        let Some(claim) =
+            crate::core::delivery::claim(pool, &context_id, &inbound.message_id.to_string())
+                .await?
+        else {
+            return Ok(());
+        };
+        if !claim.begin_send().await? {
+            return Ok(());
+        }
         let command_reply = match crate::core::preferences::command(
             pool,
             &context_id,
@@ -168,9 +205,11 @@ async fn process_inbound_message(
                 .await
             }
         };
-        telegram
+        let result = telegram
             .send_message(reply(inbound.chat_id, inbound.message_id, command_reply))
-            .await?;
+            .await;
+        claim.finish(result.is_ok()).await?;
+        result?;
         return Ok(());
     }
 
@@ -180,18 +219,40 @@ async fn process_inbound_message(
     let Some(pool) = state.db.as_ref() else {
         return Ok(());
     };
-    let (lang_a, lang_b, enabled) = match chat_config::get(pool, inbound.chat_id).await? {
-        Some(c) => (c.lang_a, c.lang_b, c.translation_enabled),
-        None => (
-            commands::DEFAULT_LANG_A.into(),
-            commands::DEFAULT_LANG_B.into(),
-            true,
-        ),
+    let (lang_a, lang_b, search) = if matches!(&inbound.content, InboundTelegramContent::Mention(_))
+    {
+        let Some(langs) = crate::core::preferences::mention_languages(
+            pool,
+            &context_id,
+            None,
+            Some(inbound.chat_id),
+        )
+        .await?
+        else {
+            return Ok(());
+        };
+        langs
+    } else {
+        if matches!(&inbound.content, InboundTelegramContent::Voice { .. })
+            && state.config.whisper_credentials().is_none()
+        {
+            return Ok(());
+        }
+        match chat_config::get(pool, inbound.chat_id).await? {
+            Some(c) if c.translation_enabled => (c.lang_a, c.lang_b, false),
+            Some(_) => return Ok(()),
+            None => (
+                commands::DEFAULT_LANG_A.into(),
+                commands::DEFAULT_LANG_B.into(),
+                false,
+            ),
+        }
     };
-    if !enabled && !matches!(&inbound.content, InboundTelegramContent::Mention(_)) {
+    let Some(claim) =
+        crate::core::delivery::claim(pool, &context_id, &inbound.message_id.to_string()).await?
+    else {
         return Ok(());
-    }
-
+    };
     let translate = |text: String, source_type| service::TranslationRequest {
         text,
         lang_a: lang_a.clone(),
@@ -205,91 +266,107 @@ async fn process_inbound_message(
         source_type,
         db_context_timeout: Some(TELEGRAM_DB_CONTEXT_TIMEOUT),
     };
-    match inbound.content {
-        InboundTelegramContent::Text(text) => {
-            let req = translate(text, TranslationSourceType::Text);
-            let result = service::translate(&state.config, state.db.as_ref(), &req).await?;
-            telegram
-                .send_message(reply(
-                    inbound.chat_id,
-                    inbound.message_id,
-                    format_compact_translation(&result.target_lang, &result.translated),
-                ))
+    let processed: Result<(), AppError> = async {
+        match inbound.content {
+            InboundTelegramContent::Text(text) => {
+                let req = translate(text, TranslationSourceType::Text);
+                let result = service::translate(&state.config, state.db.as_ref(), &req).await?;
+                deliver(
+                    &claim,
+                    telegram.send_message(reply(
+                        inbound.chat_id,
+                        inbound.message_id,
+                        format_compact_translation(&result.target_lang, &result.translated),
+                    )),
+                )
                 .await?;
-            info!(
-                chat_id = inbound.chat_id,
-                message_id = inbound.message_id,
-                total_ms = started_at.elapsed().as_millis(),
-                "Telegram text message processed"
-            );
-        }
-        InboundTelegramContent::Voice { file_id, mime_type } => {
-            if state.config.whisper_credentials().is_none() {
-                return Ok(());
+                info!(
+                    chat_id = inbound.chat_id,
+                    message_id = inbound.message_id,
+                    total_ms = started_at.elapsed().as_millis(),
+                    "Telegram text message processed"
+                );
             }
-            let voice_started_at = Instant::now();
-            let audio = telegram.download_file_by_id(&file_id).await?;
-            info!(
-                chat_id = inbound.chat_id,
-                message_id = inbound.message_id,
-                download_ms = voice_started_at.elapsed().as_millis(),
-                bytes = audio.len(),
-                "Telegram voice downloaded"
-            );
-            let (transcript, result) = voice::transcribe_and_translate(
-                &state.config,
-                state.db.as_ref(),
-                AudioInput::Recording(audio),
-                mime_type.as_deref().unwrap_or("audio/ogg"),
-                translate,
-            )
-            .await?;
-            let text_reply = format!(
-                "🎙️ {}\n{}",
-                transcript,
-                format_compact_translation(&result.target_lang, &result.translated)
-            );
-            deliver_voice_reply(
-                telegram.send_message(reply(inbound.chat_id, inbound.message_id, text_reply)),
-                async {
-                    let (ogg, _, duration) =
-                        voice::translated_voice(&state.config, &result).await?;
-                    let duration_secs = duration.ceil().max(1.0) as i64;
-                    telegram
-                        .send_voice_reply(inbound.chat_id, inbound.message_id, ogg, duration_secs)
-                        .await
-                },
-            )
-            .await?;
-            info!(
-                chat_id = inbound.chat_id,
-                message_id = inbound.message_id,
-                total_ms = started_at.elapsed().as_millis(),
-                "Telegram voice message processed"
-            );
-        }
-        InboundTelegramContent::Mention(question) => {
-            let settings = crate::core::preferences::settings(pool, &context_id).await?;
-            if !settings.mentions || !settings.assistant {
-                return Ok(());
-            }
-            let response =
-                answer_with_search(&state.config, &question, &lang_a, &lang_b, settings.search)
-                    .await?;
-            let text_reply = mention_reply_text(&lang_a, &lang_b, &response, &inbound.display_name);
-            telegram
-                .send_message(reply(inbound.chat_id, inbound.message_id, text_reply))
+            InboundTelegramContent::Voice { file_id, mime_type } => {
+                let voice_started_at = Instant::now();
+                let audio = telegram.download_file_by_id(&file_id).await?;
+                info!(
+                    chat_id = inbound.chat_id,
+                    message_id = inbound.message_id,
+                    download_ms = voice_started_at.elapsed().as_millis(),
+                    bytes = audio.len(),
+                    "Telegram voice downloaded"
+                );
+                let (transcript, result) = voice::transcribe_and_translate(
+                    &state.config,
+                    state.db.as_ref(),
+                    AudioInput::Recording(audio),
+                    mime_type.as_deref().unwrap_or("audio/ogg"),
+                    translate,
+                )
                 .await?;
-            info!(
-                chat_id = inbound.chat_id,
-                message_id = inbound.message_id,
-                total_ms = started_at.elapsed().as_millis(),
-                "Telegram mention chat processed"
-            );
+                let text_reply = format!(
+                    "🎙️ {}\n{}",
+                    transcript,
+                    format_compact_translation(&result.target_lang, &result.translated)
+                );
+                deliver_voice_reply(
+                    deliver(
+                        &claim,
+                        telegram.send_message(reply(
+                            inbound.chat_id,
+                            inbound.message_id,
+                            text_reply,
+                        )),
+                    ),
+                    async {
+                        let (ogg, _, duration) =
+                            voice::translated_voice(&state.config, &result).await?;
+                        let duration_secs = duration.ceil().max(1.0) as i64;
+                        telegram
+                            .send_voice_reply(
+                                inbound.chat_id,
+                                inbound.message_id,
+                                ogg,
+                                duration_secs,
+                            )
+                            .await
+                    },
+                )
+                .await?;
+                info!(
+                    chat_id = inbound.chat_id,
+                    message_id = inbound.message_id,
+                    total_ms = started_at.elapsed().as_millis(),
+                    "Telegram voice message processed"
+                );
+            }
+            InboundTelegramContent::Mention(question) => {
+                let response =
+                    answer_with_search(&state.config, &question, &lang_a, &lang_b, search).await?;
+                let text_reply =
+                    mention_reply_text(&lang_a, &lang_b, &response, &inbound.display_name);
+                deliver(
+                    &claim,
+                    telegram.send_message(reply(inbound.chat_id, inbound.message_id, text_reply)),
+                )
+                .await?;
+                info!(
+                    chat_id = inbound.chat_id,
+                    message_id = inbound.message_id,
+                    total_ms = started_at.elapsed().as_millis(),
+                    "Telegram mention chat processed"
+                );
+            }
         }
-    }
 
-    Ok(())
+        Ok(())
+    }
+    .await;
+    if processed.is_err() {
+        claim.finish(false).await?
+    }
+    processed
 }
 
 /// Plain-text equivalent of RedBot's two-field mention embed: a labeled

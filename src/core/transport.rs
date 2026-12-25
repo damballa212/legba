@@ -6,6 +6,7 @@ use std::{sync::LazyLock, time::Duration};
 pub fn client() -> &'static Client {
     static HTTP: LazyLock<Client> = LazyLock::new(|| {
         Client::builder()
+            .retry(reqwest::retry::never())
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(15))

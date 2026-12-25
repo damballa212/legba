@@ -19,14 +19,6 @@ pub struct Speaker {
 /// Fetch the most recent conversation pairs for a channel.
 /// Returns up to RECENT_PAIRS entries ordered oldest→newest.
 pub async fn get_history(pool: &PgPool, channel_id: &str) -> AppResult<Vec<HistoryEntry>> {
-    recent_history(pool, channel_id, None).await
-}
-
-pub(super) async fn recent_history(
-    pool: &PgPool,
-    channel_id: &str,
-    days: Option<u32>,
-) -> AppResult<Vec<HistoryEntry>> {
     if channel_id.trim().is_empty() {
         return Ok(vec![]);
     }
@@ -37,7 +29,6 @@ pub(super) async fn recent_history(
             SELECT user_msg, bot_msg, id
             FROM translation_history
             WHERE channel_id = $1
-            AND ($3::float8 IS NULL OR created_at >= now() - $3 * interval '1 day')
             ORDER BY id DESC
             LIMIT $2
         ) sub
@@ -46,7 +37,6 @@ pub(super) async fn recent_history(
     )
     .bind(channel_id)
     .bind(RECENT_PAIRS)
-    .bind(days.map(f64::from))
     .fetch_all(pool)
     .await?;
 
@@ -57,6 +47,73 @@ pub(super) async fn recent_history(
             bot_msg: r.get("bot_msg"),
         })
         .collect())
+}
+
+// Bound the combined UTF-8 payload of previous turns, excluding the current message.
+const HISTORY_BYTES: i64 = 4096;
+
+#[derive(Default)]
+pub(super) struct Context {
+    pub history: Vec<HistoryEntry>,
+    pub sender_lang: Option<String>,
+    pub sender_fresh: bool,
+}
+
+pub(super) async fn recent_context(
+    pool: &PgPool,
+    channel_id: &str,
+    user_id: Option<&str>,
+    days: u32,
+) -> AppResult<Context> {
+    // Keep the sender hint even when there are no recent messages. Refresh activity
+    // at most once a minute unless a legacy display name needs to be cleared.
+    let rows = sqlx::query(
+        r#"
+        WITH recent AS (
+            SELECT id, user_msg, bot_msg
+            FROM translation_history
+            WHERE channel_id = $1
+              AND created_at >= now() - $3::float8 * interval '1 day'
+            ORDER BY id DESC
+            LIMIT $4
+        ), sized AS (
+            SELECT *, sum(octet_length(user_msg) + octet_length(bot_msg))
+                      OVER (ORDER BY id DESC) AS total_bytes
+            FROM recent
+        )
+        SELECT h.user_msg, h.bot_msg, s.lang,
+               COALESCE(s.display_name IS NULL AND s.seen_at > now() - interval '1 minute', false) AS fresh
+        FROM (VALUES (1)) AS anchor(n)
+        LEFT JOIN translation_speakers s
+          ON s.channel_id = $1 AND s.user_id = $2
+         AND s.seen_at >= now() - $3::float8 * interval '1 day'
+        -- Keep complete pairs, newest first, without splitting Unicode text.
+        LEFT JOIN sized h ON h.total_bytes <= $5
+        ORDER BY h.id ASC
+        "#,
+    )
+    .bind(channel_id)
+    .bind(user_id.filter(|id| !id.trim().is_empty()))
+    .bind(f64::from(days))
+    .bind(RECENT_PAIRS)
+    .bind(HISTORY_BYTES)
+    .fetch_all(pool)
+    .await?;
+
+    let mut context = Context::default();
+    if let Some(row) = rows.first() {
+        context.sender_lang = row.try_get("lang")?;
+        context.sender_fresh = row.try_get("fresh")?;
+    }
+    for row in rows {
+        if let Some(user_msg) = row.try_get("user_msg")? {
+            context.history.push(HistoryEntry {
+                user_msg,
+                bot_msg: row.try_get("bot_msg")?,
+            });
+        }
+    }
+    Ok(context)
 }
 
 /// Persist a translation pair and prune old entries beyond MAX_PAIRS.

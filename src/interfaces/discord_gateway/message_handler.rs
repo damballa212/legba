@@ -57,38 +57,40 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
             .permissions
             .is_admin(guild_id, msg.author.id, &member_role_ids);
 
-        let pool = runtime.state.db.as_ref();
-        let reply = match pool {
-            Some(pool) => {
-                let channel = crate::core::conversation::discord(&guild_id_str, &channel_id_str);
-                let cfg = &runtime.state.config;
-                match crate::core::preferences::command(
-                    pool,
-                    &channel,
-                    &msg.author.id.to_string(),
-                    is_admin,
-                    cfg.history_enabled.then_some(cfg.retention_days),
-                    rest.trim(),
-                )
-                .await
-                {
-                    Some(reply) => reply,
-                    None => {
-                        commands::dispatch(
-                            pool,
-                            is_admin,
-                            &guild_id_str,
-                            &channel_id_str,
-                            rest.trim(),
-                        )
+        let Some(pool) = runtime.state.db.as_ref() else {
+            return Ok(());
+        };
+        let channel = crate::core::conversation::discord(&guild_id_str, &channel_id_str);
+        let Some(claim) = crate::core::delivery::claim(pool, &channel, &msg.id.to_string()).await?
+        else {
+            return Ok(());
+        };
+        // A settings command can mutate state before sending its reply.
+        if !claim.begin_send().await? {
+            return Ok(());
+        }
+        let reply = {
+            let cfg = &runtime.state.config;
+            match crate::core::preferences::command(
+                pool,
+                &channel,
+                &msg.author.id.to_string(),
+                is_admin,
+                cfg.history_enabled.then_some(cfg.retention_days),
+                rest.trim(),
+            )
+            .await
+            {
+                Some(reply) => reply,
+                None => {
+                    commands::dispatch(pool, is_admin, &guild_id_str, &channel_id_str, rest.trim())
                         .await
-                    }
                 }
             }
-            None => "❌ Base de datos no configurada.".to_owned(),
         };
 
-        send_reply(runtime, &channel_id_str, &reply, Some(&msg.id.to_string())).await;
+        let sent = send_reply(runtime, &channel_id_str, &reply, Some(&msg.id.to_string())).await;
+        claim.finish(sent).await?;
         return Ok(());
     }
 
@@ -111,9 +113,15 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
         return Ok(());
     }
 
-    if runtime.is_on_cooldown((guild_id, msg.author.id)).await {
+    if !runtime.state.config.ai_enabled
+        || (is_voice_msg && runtime.state.config.whisper_credentials().is_none())
+    {
         return Ok(());
     }
+    let key = crate::core::conversation::discord(&guild_id_str, &channel_id_str);
+    let Some(claim) = crate::core::delivery::claim(pool, &key, &msg.id.to_string()).await? else {
+        return Ok(());
+    };
 
     let display_name = msg
         .author
@@ -122,9 +130,25 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
         .unwrap_or_else(|| msg.author.name.clone());
 
     if is_voice_msg {
-        handle_voice_message(runtime, msg, &config, &channel_id_str, &display_name).await;
+        handle_voice_message(
+            runtime,
+            msg,
+            &config,
+            &channel_id_str,
+            &display_name,
+            &claim,
+        )
+        .await;
     } else {
-        handle_text_message(runtime, msg, &config, &channel_id_str, &display_name).await;
+        handle_text_message(
+            runtime,
+            msg,
+            &config,
+            &channel_id_str,
+            &display_name,
+            &claim,
+        )
+        .await;
     }
 
     Ok(())
@@ -158,6 +182,7 @@ async fn handle_text_message(
     config: &channel_config::ChannelConfig,
     channel_id_str: &str,
     display_name: &str,
+    claim: &crate::core::delivery::Claim,
 ) {
     let req = translation_request(
         msg,
@@ -169,8 +194,12 @@ async fn handle_text_message(
     let result =
         match service::translate(&runtime.state.config, runtime.state.db.as_ref(), &req).await {
             Ok(result) if !result.translated.is_empty() => result,
-            Ok(_) => return,
+            Ok(_) => {
+                let _ = claim.finish(false).await;
+                return;
+            }
             Err(_) => {
+                let _ = claim.finish(false).await;
                 warn!(channel = channel_id_str, "discord text translation failed");
                 return;
             }
@@ -178,7 +207,7 @@ async fn handle_text_message(
 
     // Reply to the source itself, even inside threads and nested replies.
     let body = format!("{} {}", lang_flag(&result.target_lang), result.translated);
-    send_translation(runtime, msg, display_name, &body).await;
+    send_translation(runtime, msg, display_name, &body, claim).await;
 }
 
 async fn handle_voice_message(
@@ -187,6 +216,7 @@ async fn handle_voice_message(
     config: &channel_config::ChannelConfig,
     channel_id_str: &str,
     display_name: &str,
+    claim: &crate::core::delivery::Claim,
 ) {
     if !runtime.state.config.ai_enabled {
         return;
@@ -209,6 +239,7 @@ async fn handle_voice_message(
     )
     .await
     else {
+        let _ = claim.finish(false).await;
         warn!(channel = channel_id_str, "discord voice translation failed");
         return;
     };
@@ -219,7 +250,7 @@ async fn handle_voice_message(
         lang_flag(&result.target_lang),
         result.translated
     );
-    if !send_translation(runtime, msg, display_name, &body).await {
+    if !send_translation(runtime, msg, display_name, &body, claim).await {
         return;
     }
 
@@ -228,17 +259,12 @@ async fn handle_voice_message(
     if config.discord_bot_token.is_none() || config.tts_credentials().is_none() {
         return;
     }
-    let config = config.clone();
-    let channel_id = channel_id_str.to_owned();
-    let message_id = msg.id.to_string();
-    tokio::spawn(async move {
-        if voice::post_discord_reply(&config, &result, &channel_id, Some(&message_id))
-            .await
-            .is_err()
-        {
-            warn!(channel = %channel_id, "TTS voice reply failed");
-        }
-    });
+    if voice::post_discord_reply(config, &result, channel_id_str, Some(&msg.id.to_string()))
+        .await
+        .is_err()
+    {
+        warn!("TTS voice reply failed");
+    }
 }
 
 async fn handle_mention(
@@ -256,28 +282,32 @@ async fn handle_mention(
         return;
     };
     let key = crate::core::conversation::discord(guild_id, channel_id_str);
-    let Ok(settings) = crate::core::preferences::settings(pool, &key).await else {
+    let Ok(Some((lang_a, lang_b, search))) = crate::core::preferences::mention_languages(
+        pool,
+        &key,
+        Some((guild_id, channel_id_str)),
+        None,
+    )
+    .await
+    else {
         return;
     };
-    if !settings.mentions || !settings.assistant {
-        return;
-    }
-    let Ok(Some(channel)) = channel_config::get(pool, channel_id_str, guild_id).await else {
+    let Ok(Some(claim)) = crate::core::delivery::claim(pool, &key, &msg.id.to_string()).await
+    else {
         return;
     };
-    let (lang_a, lang_b) = (channel.lang_a, channel.lang_b);
-
     let response = match answer_with_search(
         &runtime.state.config,
         &question,
         &lang_a,
         &lang_b,
-        settings.search,
+        search,
     )
     .await
     {
         Ok(response) => response,
         Err(_) => {
+            let _ = claim.finish(false).await;
             warn!("discord mention chat failed");
             return;
         }
@@ -289,7 +319,14 @@ async fn handle_mention(
         .clone()
         .unwrap_or_else(|| msg.author.name.clone());
     let embed = mention_embed(&lang_a, &lang_b, &response, &display_name);
-    if send_embed(runtime, msg, embed).await.is_err() {
+    if !matches!(claim.begin_send().await, Ok(true)) {
+        return;
+    }
+    let sent = send_embed(runtime, msg, embed).await.is_ok();
+    if claim.finish(sent).await.is_err() {
+        warn!("could not record mention delivery");
+    }
+    if !sent {
         warn!(channel = channel_id_str, "failed to send mention reply");
     }
 }
@@ -407,12 +444,19 @@ async fn send_translation(
     msg: &Message,
     display_name: &str,
     body: &str,
+    claim: &crate::core::delivery::Claim,
 ) -> bool {
+    if !matches!(claim.begin_send().await, Ok(true)) {
+        return false;
+    }
     let mut author = json!({ "name": limited(display_name, 256) });
     if let Some(icon) = avatar_url(&msg.author) {
         author["icon_url"] = json!(icon);
     }
     let result = deliver_parts(body, author, |embed| send_embed(runtime, msg, embed)).await;
+    if claim.finish(result.is_ok()).await.is_err() {
+        warn!("could not record delivery");
+    }
     if result.is_err() {
         warn!(channel = %msg.channel_id, "failed to send translation reply");
     }
@@ -444,9 +488,9 @@ async fn send_reply(
     channel_id: &str,
     content: &str,
     reply_to: Option<&str>,
-) {
+) -> bool {
     let Some(discord) = runtime.state.discord.as_ref() else {
-        return;
+        return false;
     };
     if discord
         .create_message(channel_id, Some(&limited(content, 2000)), &[], reply_to)
@@ -454,7 +498,9 @@ async fn send_reply(
         .is_err()
     {
         warn!(channel = channel_id, "failed to send command reply");
+        return false;
     }
+    true
 }
 
 use super::commands;

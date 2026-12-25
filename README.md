@@ -77,7 +77,7 @@ Set a valid `DISCORD_BOT_TOKEN`, enable **Message Content Intent** in the Discor
 
 Grant View Channel, Read Message History, Send Messages and Embed Links where needed. Allow Send Messages in Threads for threads and Attach Files and Send Voice Messages for voice replies. Translation needs neither Manage Messages nor Administrator on the bot. Server owners and members with Administrator can change settings.
 
-The Gateway ignores bots and direct messages. Automatic translation uses a one-second cooldown per sender per server. Long translations split into embed descriptions of up to 4,096 UTF-16 units. Mentions are opt-in and independent of translation. They require a saved language pair on Discord.
+The Gateway ignores bots and direct messages. The [work queue](docs/work.md) limits outstanding jobs per conversation, sender and community. Review [delivery recovery](docs/delivery.md) and [local measurements](docs/performance.md). Long translations split into embed descriptions of up to 4,096 UTF-16 units. Mentions are opt-in and independent of translation. They require a saved language pair on Discord.
 
 | Command | Effect | Who can use it |
 | --- | --- | --- |

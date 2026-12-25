@@ -32,6 +32,12 @@ async fn main() -> AppResult<()> {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
+            if legba::core::delivery::purge(&cleanup_pool, retention_days)
+                .await
+                .is_err()
+            {
+                warn!("delivery retention sweep failed");
+            }
             if legba::core::translation::history::purge_expired(&cleanup_pool, retention_days)
                 .await
                 .is_err()

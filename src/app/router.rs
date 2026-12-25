@@ -26,7 +26,7 @@ pub fn build_router(state: AppState) -> Router {
         .as_ref()
         .is_some_and(|token| !token.expose_secret().trim().is_empty())
     {
-        let mut protected = translation_routes();
+        let mut protected = translation_routes().route_layer(axum::middleware::from_fn(bound_api));
         if config.discord_admin_enabled && state.discord.is_some() {
             protected = protected.merge(discord_admin_routes());
         }
@@ -89,4 +89,16 @@ fn translation_routes() -> Router<AppState> {
             "/guilds/{guild_id}/transcribe-live",
             post(transcribe_live::transcribe_live),
         )
+}
+
+async fn bound_api(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    static CAP: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let Ok(_slot) = CAP.try_acquire() else {
+        return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    next.run(req).await
 }

@@ -9,7 +9,7 @@ use crate::core::{
     translation::{
         TranslationEvent, TranslationEventRepository, TranslationPlatform, TranslationSourceType,
         TranslationValidationStatus,
-        history::{HistoryEntry, recent_history, sender_language},
+        history::{Context, recent_context},
         is_unambiguous_lang, normalize_supported_lang,
         prompt::build_messages_with_profile,
         providers::Providers,
@@ -42,37 +42,22 @@ pub struct TranslationResult {
     pub latency_ms: u128,
 }
 
-async fn load_context(
-    db: Option<&PgPool>,
-    req: &TranslationRequest,
-    days: u32,
-) -> (Vec<HistoryEntry>, Option<String>) {
+async fn load_context(db: Option<&PgPool>, req: &TranslationRequest, days: u32) -> Context {
     let Some(pool) = db else {
-        return (vec![], None);
+        return Context::default();
     };
     let load = async {
-        let history = recent_history(pool, &req.channel_id, Some(days))
+        recent_context(pool, &req.channel_id, req.user_id.as_deref(), days)
             .await
             .unwrap_or_else(|_| {
-                warn!("failed to load translation history");
-                vec![]
-            });
-        let lang = if let Some(uid) = req.user_id.as_deref() {
-            sender_language(pool, &req.channel_id, uid, days)
-                .await
-                .unwrap_or_else(|_| {
-                    warn!("failed to load sender language");
-                    None
-                })
-        } else {
-            None
-        };
-        (history, lang)
+                warn!("failed to load translation context");
+                Context::default()
+            })
     };
     match req.db_context_timeout {
         Some(duration) => timeout(duration, load).await.unwrap_or_else(|_| {
             warn!("translation context timed out");
-            (vec![], None)
+            Context::default()
         }),
         None => load.await,
     }
@@ -95,7 +80,7 @@ pub async fn translate(
 
     let db = db.filter(|_| !req.channel_id.trim().is_empty());
     let memory = db.filter(|_| config.history_enabled && config.retention_days > 0);
-    let (history, sender_lang) = load_context(memory, req, config.retention_days).await;
+    let context = load_context(memory, req, config.retention_days).await;
 
     let profile = match db {
         Some(pool) => crate::core::profile::load(pool, &req.channel_id).await?,
@@ -106,8 +91,8 @@ pub async fn translate(
         &a,
         &b,
         &extras,
-        &history,
-        sender_lang.as_deref(),
+        &context.history,
+        context.sender_lang.as_deref(),
         &profile,
     );
 
@@ -119,8 +104,16 @@ pub async fn translate(
 
     match result {
         Ok((translation, model_used)) => {
-            let output =
-                handle_accepted(db, config, req, &translation, &model_used, latency_ms).await;
+            let output = handle_accepted(
+                db,
+                config,
+                req,
+                &translation,
+                &model_used,
+                latency_ms,
+                context.sender_fresh,
+            )
+            .await;
             Ok(output)
         }
         Err(error) => {
@@ -137,6 +130,7 @@ async fn handle_accepted(
     translation: &ParsedTranslation,
     model_used: &str,
     latency_ms: u128,
+    sender_fresh: bool,
 ) -> TranslationResult {
     info!(
         source = %translation.source_lang,
@@ -162,6 +156,7 @@ async fn handle_accepted(
                 warn!("failed to save translation history");
             }
             if let Some(uid) = req.user_id.as_deref()
+                && !sender_fresh
                 && is_unambiguous_lang(&req.text)
                 && update_speaker(
                     pool,
