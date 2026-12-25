@@ -16,23 +16,24 @@ To stop processing a chat, set `TELEGRAM_ALLOW_ALL_CHATS=false`, remove its ID f
 
 ## Chat commands
 
-Any participant in an allowed chat can check status. Only listed users can run either activation command. Replies are in Spanish.
+Any participant in an allowed chat can check status. Only listed users can change shared settings. English and Spanish roots select the reply language.
 
 | Command | Result |
 | --- | --- |
 | `!aiadmin translation status` | Show the saved pair or the default `es` and `ru`. |
 | `!aiadmin translation activate es ja` | Save Spanish and Japanese for this chat. Both language codes are required. |
+| `!aiadmin translation deactivate` | Stop automatic translation without clearing the pair. |
 | `!aiadmin traduccion activar es ru` | Set the pair back to Spanish and Russian. |
 
-Spanish aliases include `traduccion` and `traducción`, with `activar` and `estado`. Telegram has no `deactivate` command, channel selector or extra languages. Chat access is controlled by the environment settings above.
+Spanish aliases include `traduccion` and `traducción`, with `activar`, `desactivar` and `estado`. Telegram has no channel selector or extra languages. Chat access is controlled by the environment settings above.
 
 ## Message handling
 
 - **Text** receives a compact translation with a language flag or a globe. With the default pair, Spanish gets a Russian reply and Russian gets a Spanish reply.
 - **Voice notes** require [ffmpeg and a transcription provider](../README.md#voice-requirements). The input limits are 10 MiB and 300 seconds. Quip sends the transcript and translation as text and can send a translated voice note when speech synthesis and conversion succeed.
-- **Mentions** such as `@BotUsername question` request a bilingual answer. Quip looks up its username with `getMe` at startup. If the lookup fails, mention detection is unavailable.
+- **Mentions** such as `@BotUsername question` request a bilingual answer after both [mention switches](../README.md#conversation-preferences) are enabled. Quip looks up its username with `getMe` at startup. If the lookup fails, mention detection is unavailable.
 - **Bot messages** are ignored. Quip truncates long text replies to 4,096 UTF-16 units, including an ellipsis. Translation replies use `reply_parameters.message_id` and `disable_notification=true`.
 
 Translation history is off by default. When enabled, the entire chat shares context, including messages from different participants. Review [what providers receive](privacy.md#provider-routing) before enabling voice, search or history.
 
-The [webhook handler](../src/interfaces/telegram/mod.rs) reads the chat pair from PostgreSQL and falls back to the default if the lookup fails or no pair exists. The [command parser](../src/interfaces/telegram/commands.rs) handles changes. The [Telegram client](../src/core/telegram/client.rs) downloads voice notes and sends replies.
+The [webhook handler](../src/interfaces/telegram/mod.rs) reads the chat pair from PostgreSQL and uses the default only if no pair exists. A failed lookup stops processing. The [command parser](../src/interfaces/telegram/commands.rs) handles changes. The [Telegram client](../src/core/telegram/client.rs) downloads voice notes and sends replies.

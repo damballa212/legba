@@ -11,7 +11,7 @@
 | Alternative text providers | Up to two configured fallbacks can receive the same prompt after a failed attempt. This includes history or search context when present. Leave fallback models unset to keep requests on the primary route. |
 | Transcription provider | Receives decoded WAV audio and model settings. The text provider then receives the transcript. The voice path uses the configured Whisper endpoint without a second transcription provider. |
 | Speech provider | Receives translated text, model and voice settings to generate speech. Leave `TTS_BASE_URL` empty to disable synthesis. |
-| Tavily | Receives the question when `TAVILY_API_KEY` is set. Search results may then go to the text providers. Leave the key unset to disable search. |
+| Tavily | Receives the question when `TAVILY_API_KEY` is set and search is enabled for the conversation. Search results may then go to the text providers. Leave the key unset to disable search. |
 
 Use HTTPS and keep secrets out of URLs, logs and source control. [Provider settings](../src/core/config.rs) accept HTTP or HTTPS base URLs without embedded credentials, query strings or fragments. Explicit keys take precedence. Inheritance requires an identical scheme, host and effective port. Different paths on that origin can share a key.
 
@@ -29,7 +29,7 @@ Use HTTPS and keep secrets out of URLs, logs and source control. [Provider setti
 
 History is shared across participants in a conversation. Discord and HTTP API keys are scoped separately by platform, guild and channel. Telegram uses the chat ID. An API translation without a usable channel ID skips all three tables. Restrict access to the admin API because callers supply conversation identifiers.
 
-The translation tables do not store audio. Operational logs can contain identifiers, timing and provider diagnostics. Restrict access and set separate retention for logs, backups, chat settings and administrative audit records.
+The translation tables do not store audio. The separate profile and assistant settings persist until changed or deleted. Matching glossary terms can accompany the message to text providers. Use fictional terms when testing. Operational logs can contain identifiers, timing and provider diagnostics. Restrict access and set separate retention for logs, backups, chat settings and administrative audit records.
 
 ## Retention and purge
 

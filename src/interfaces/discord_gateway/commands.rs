@@ -1,24 +1,13 @@
-//! `!aiadmin traduccion activar/desactivar/estado` — the only surviving
-//! `!aiadmin` subcommand. Everything else from the original RedBot cog
-//! (audit/plan/ask/chat/logs/agent, setup token/url/status) is out of scope.
-//!
-//! Accepts both Spanish (original, still what production actually uses) and
-//! English input via a single alias-normalization step, so the two languages
-//! never require separate branches of logic to maintain — only the alias
-//! table below grows if a new synonym is needed. Reply text stays Spanish
-//! regardless of input language; that's a separate, bigger scope than "also
-//! accept English commands."
+//! Translation commands always target the channel that received the message.
 
+use crate::core::{
+    commands::{Locale, Subcommand},
+    discord::channel_config,
+};
 use sqlx::PgPool;
 
-use crate::core::{discord::channel_config, translation::validation::normalize_supported_lang};
-
-const ADMIN_ONLY_MSG: &str =
-    "❌ Solo un administrador del servidor puede cambiar la configuración de traducción.";
 const DEFAULT_LANG_A: &str = "es";
 const DEFAULT_LANG_B: &str = "ja";
-
-use crate::core::commands::{Subcommand, normalize_root, normalize_subcommand};
 
 /// Entry point called by the message handler for any message starting with `!aiadmin`.
 /// `rest` is the text after the `!aiadmin` token (already trimmed).
@@ -29,49 +18,48 @@ pub async fn dispatch(
     channel_id: &str,
     rest: &str,
 ) -> String {
-    let mut parts = rest.split_whitespace();
-    match parts.next() {
-        Some(token) if normalize_root(token) => {
-            handle_traduccion(pool, is_admin, guild_id, channel_id, parts).await
+    let locale = Locale::from_command(rest);
+    let (command, args) = match locale.parse(rest, is_admin) {
+        Ok(parsed) => parsed,
+        Err(reply) => return reply,
+    };
+    let Some(args) = current_channel_args(channel_id, command, args) else {
+        return locale
+            .text(
+                "❌ Revisá los argumentos y usá solo el canal actual.",
+                "❌ Check the arguments and use only the current channel.",
+            )
+            .into();
+    };
+    match command {
+        Subcommand::Activate => {
+            let (a, b, extras) = match languages(locale, &args) {
+                Ok(languages) => languages,
+                Err(reply) => return reply,
+            };
+            match channel_config::upsert(pool, channel_id, guild_id, true, &a, &b, &extras).await {
+                Ok(()) => enabled(locale, channel_id, &a, &b, &extras),
+                Err(_) => locale.write_error(),
+            }
         }
-        _ => "❓ Comando no reconocido. Usá `!aiadmin traduccion activar|desactivar|estado` \
-             (o `translation activate|deactivate|status`)."
-            .to_owned(),
+        Subcommand::Deactivate => {
+            match channel_config::set_enabled(pool, channel_id, guild_id, false).await {
+                Ok(true) => format!(
+                    "✅ {} <#{channel_id}>.",
+                    locale.text("Traducción desactivada en", "Translation disabled in")
+                ),
+                Ok(false) => disabled(locale),
+                Err(_) => locale.write_error(),
+            }
+        }
+        Subcommand::Status => match channel_config::get(pool, channel_id, guild_id).await {
+            Ok(Some(c)) if c.translation_enabled => {
+                enabled(locale, channel_id, &c.lang_a, &c.lang_b, &c.extra_langs)
+            }
+            Ok(_) => disabled(locale),
+            Err(_) => locale.read_error(),
+        },
     }
-}
-
-async fn handle_traduccion<'a>(
-    pool: &PgPool,
-    is_admin: bool,
-    guild_id: &str,
-    channel_id: &'a str,
-    mut args: impl Iterator<Item = &'a str>,
-) -> String {
-    let Some(sub) = args.next() else {
-        return "Uso: `!aiadmin traduccion activar|desactivar|estado`".to_owned();
-    };
-    let Some(subcommand) = normalize_subcommand(sub) else {
-        return "❓ Subcomando desconocido. Usá `activar`, `desactivar` o `estado` \
-                (o `activate`, `deactivate`, `status`)."
-            .to_owned();
-    };
-
-    if !authorized(is_admin, subcommand) {
-        return ADMIN_ONLY_MSG.to_owned();
-    }
-    let Some(args) = current_channel_args(channel_id, subcommand, args) else {
-        return "❌ Usá el comando en el canal que querés configurar y revisá los argumentos."
-            .to_owned();
-    };
-    match subcommand {
-        Subcommand::Activate => activar(pool, guild_id, channel_id, args.into_iter()).await,
-        Subcommand::Deactivate => desactivar(pool, guild_id, channel_id).await,
-        Subcommand::Status => estado(pool, guild_id, channel_id).await,
-    }
-}
-
-fn authorized(is_admin: bool, subcommand: Subcommand) -> bool {
-    is_admin || subcommand == Subcommand::Status
 }
 
 // A mention may confirm the event channel but can never select another one.
@@ -96,102 +84,59 @@ fn current_channel_args<'a>(
     Some(rest)
 }
 
-async fn activar<'a>(
-    pool: &PgPool,
-    guild_id: &str,
-    channel_id: &str,
-    mut rest: impl Iterator<Item = &'a str>,
-) -> String {
-    let lang_a = match rest.next() {
-        Some(token) => match normalize_supported_lang(token) {
-            Some(code) => code,
-            None => return format!("❌ Idioma '{token}' no reconocido."),
-        },
-        None => DEFAULT_LANG_A.to_owned(),
+fn languages(locale: Locale, args: &[&str]) -> Result<(String, String, Vec<String>), String> {
+    let (a, b, rest) = match args {
+        [] => (DEFAULT_LANG_A, DEFAULT_LANG_B, &[][..]),
+        [a, b, rest @ ..] => (*a, *b, rest),
+        _ => return Err(locale.usage()),
     };
-    let lang_b = match rest.next() {
-        Some(token) => match normalize_supported_lang(token) {
-            Some(code) => code,
-            None => return format!("❌ Idioma '{token}' no reconocido."),
-        },
-        None => DEFAULT_LANG_B.to_owned(),
-    };
-
-    let mut extra_langs = Vec::new();
+    let (a, b) = locale.pair(a, b)?;
+    let mut extras = Vec::new();
     for token in rest {
-        match normalize_supported_lang(token) {
-            Some(code) if code != lang_a && code != lang_b && !extra_langs.contains(&code) => {
-                extra_langs.push(code);
-            }
-            Some(_) => {} // duplicate of lang_a/lang_b/already-added extra, skip
-            None => return format!("❌ Idioma '{token}' no reconocido."),
+        let code = locale.language(token)?;
+        if code != a && code != b && !extras.contains(&code) {
+            extras.push(code);
         }
     }
-
-    match channel_config::upsert(
-        pool,
-        channel_id,
-        guild_id,
-        true,
-        &lang_a,
-        &lang_b,
-        &extra_langs,
-    )
-    .await
-    {
-        Ok(()) => {
-            let extras = if extra_langs.is_empty() {
-                String::new()
-            } else {
-                format!(" (+ {})", extra_langs.join(", "))
-            };
-            format!("✅ Traducción activada en <#{channel_id}>: {lang_a} ↔ {lang_b}{extras}")
-        }
-        Err(_) => "❌ No se pudo guardar la configuración de traducción.".to_owned(),
-    }
+    Ok((a, b, extras))
 }
 
-async fn desactivar(pool: &PgPool, guild_id: &str, channel_id: &str) -> String {
-    let existing = match channel_config::get(pool, channel_id, guild_id).await {
-        Ok(existing) => existing,
-        Err(_) => return "❌ No se pudo leer la configuración de traducción.".to_owned(),
-    };
-
-    let Some(existing) = existing else {
-        return format!("ℹ️ <#{channel_id}> no tenía traducción activada.");
-    };
-    if !existing.translation_enabled {
-        return format!("ℹ️ <#{channel_id}> ya estaba desactivado.");
+fn enabled(locale: Locale, channel_id: &str, a: &str, b: &str, extras: &[String]) -> String {
+    let state = locale.text("Traducción activa en", "Translation enabled in");
+    let mut reply = format!("✅ {state} <#{channel_id}>: {a} ↔ {b}");
+    if !extras.is_empty() {
+        reply.push_str(&format!(" (+ {})", extras.join(", ")));
     }
-
-    match channel_config::set_enabled(pool, channel_id, guild_id, false).await {
-        Ok(true) => format!("✅ Traducción desactivada en <#{channel_id}>."),
-        Ok(false) => format!("ℹ️ <#{channel_id}> no tenía traducción activada."),
-        Err(_) => "❌ No se pudo actualizar la configuración de traducción.".to_owned(),
-    }
+    reply
 }
 
-async fn estado(pool: &PgPool, guild_id: &str, channel_id: &str) -> String {
-    match channel_config::get(pool, channel_id, guild_id).await {
-        Ok(Some(c)) if c.translation_enabled => {
-            let extras = if c.extra_langs.is_empty() {
-                String::new()
-            } else {
-                format!(" (+ {})", c.extra_langs.join(", "))
-            };
-            format!(
-                "✅ Traducción activa en <#{channel_id}>: {} ↔ {}{extras}",
-                c.lang_a, c.lang_b
-            )
-        }
-        Ok(_) => "ℹ️ La traducción está desactivada en este canal.".to_owned(),
-        Err(_) => "❌ No se pudo leer la configuración de traducción.".to_owned(),
-    }
+fn disabled(locale: Locale) -> String {
+    locale
+        .text(
+            "ℹ️ La traducción está desactivada en este canal.",
+            "ℹ️ Translation is disabled in this channel.",
+        )
+        .into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::commands::{authorized, normalize_root, normalize_subcommand};
+
+    #[test]
+    fn activation_defaults_only_when_both_languages_are_omitted() {
+        assert_eq!(
+            languages(Locale::English, &[]),
+            Ok(("es".into(), "ja".into(), vec![]))
+        );
+        assert!(languages(Locale::Spanish, &["es"]).is_err());
+        assert_eq!(
+            languages(Locale::English, &["es", "ja", "Russian", "ru", "Spanish"]),
+            Ok(("es".into(), "ja".into(), vec!["ru".into()]))
+        );
+        assert!(languages(Locale::English, &["es", "ja", "zz"]).is_err());
+    }
 
     #[test]
     fn only_admins_can_change_settings() {

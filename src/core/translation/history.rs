@@ -113,7 +113,7 @@ pub async fn get_speakers(pool: &PgPool, channel_id: &str) -> AppResult<Vec<Spea
         .collect())
 }
 
-pub(super) async fn sender_language(
+pub(crate) async fn sender_language(
     pool: &PgPool,
     channel_id: &str,
     user_id: &str,

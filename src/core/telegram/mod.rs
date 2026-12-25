@@ -89,13 +89,7 @@ pub fn extract_inbound_message(
 }
 
 pub fn format_compact_translation(target_lang: &str, translated: &str) -> String {
-    let flag = match target_lang {
-        "ru" => "🇷🇺",
-        "es" => "🇪🇸",
-        "en" => "🇺🇸",
-        "ja" => "🇯🇵",
-        _ => "🌐",
-    };
+    let flag = crate::core::languages::flag(target_lang);
     format!("{flag} {}", translated.trim())
 }
 

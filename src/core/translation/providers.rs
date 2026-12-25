@@ -7,7 +7,7 @@ use tracing::{info, warn};
 use crate::core::{
     config::{AppConfig, provider_url},
     errors::AppError,
-    translation::validation::{ParsedTranslation, parse_and_validate_translation_response},
+    translation::validation::{ParsedTranslation, parse_translation_with_extras},
     transport::client,
 };
 
@@ -83,29 +83,11 @@ impl<'a> Providers<'a> {
         input: &str,
         lang_a: &str,
         lang_b: &str,
+        extra_langs: &[String],
     ) -> Result<(ParsedTranslation, String), AppError> {
         self.run(messages, Task::Translation, |raw| {
-            let json = raw
-                .strip_prefix("```json")
-                .or_else(|| raw.strip_prefix("```"))
-                .and_then(|body| body.strip_suffix("```"))
-                .unwrap_or(&raw);
-            let invalid = || AppError::Discord("Invalid translation output".to_owned());
-            let output: Value = serde_json::from_str(json).map_err(|_| invalid())?;
-            if output["translated"]
-                .as_str()
-                .is_none_or(|v| v.trim().is_empty())
-                || output["source_lang"]
-                    .as_str()
-                    .map(str::trim)
-                    .is_none_or(|code| {
-                        code.len() != 2 || !code.bytes().all(|b| b.is_ascii_lowercase())
-                    })
-            {
-                return Err(invalid());
-            }
-            parse_and_validate_translation_response(&raw, input, lang_a, lang_b)
-                .map_err(|_| invalid())
+            parse_translation_with_extras(&raw, input, lang_a, lang_b, extra_langs)
+                .map_err(|_| AppError::Discord("Invalid translation output".to_owned()))
         })
         .await
     }
@@ -202,7 +184,9 @@ pub async fn call_translation_with_fallback(
     });
     let slots = [Some(primary), first, fallback2.copied()];
     let providers = Providers(slots.into_iter().flatten().collect());
-    providers.translate(messages, input, lang_a, lang_b).await
+    providers
+        .translate(messages, input, lang_a, lang_b, &[])
+        .await
 }
 
 pub fn is_gemini_model(model: &str) -> bool {

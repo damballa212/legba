@@ -40,7 +40,7 @@ Use [the environment template](.env.example) as a starting point. [AppConfig](sr
 | Translation and chat overrides | `TRANSLATION_BASE_URL`, `TRANSLATION_MODEL` and `TRANSLATION_API_KEY` override the shared settings. |
 | Optional retries | Set `TRANSLATION_FALLBACK_MODEL` or `TRANSLATION_FALLBACK2_MODEL` with the corresponding `_BASE_URL` and `_API_KEY`. Both URLs default to `AI_BASE_URL`. Leave models unset to disable retries through other providers. |
 | Voice | See [voice requirements](#voice-requirements) for transcription and optional speech synthesis. |
-| Web search | Setting `TAVILY_API_KEY` sends bilingual chat questions to Tavily, including bot mentions. |
+| Web search | Set `TAVILY_API_KEY` and opt in per channel or chat to send mention questions to Tavily. |
 | Translation history | `HISTORY_ENABLED=false` and `RETENTION_DAYS=7` by default. The [retention sweep](docs/privacy.md#retention-and-purge) also runs with history off. |
 | Telegram | Configure the [webhook and chat access](docs/telegram-implementation.md#setup) independently of the Discord Gateway. |
 
@@ -77,7 +77,7 @@ Set a valid `DISCORD_BOT_TOKEN`, enable **Message Content Intent** in the Discor
 
 Grant View Channel, Read Message History, Send Messages and Embed Links where needed. Allow Send Messages in Threads for threads and Attach Files and Send Voice Messages for voice replies. Translation needs neither Manage Messages nor Administrator on the bot. Server owners and members with Administrator can change settings.
 
-The Gateway ignores bots and direct messages. Automatic translation uses a one-second cooldown per sender per server. Long translations split into embed descriptions of up to 4,096 UTF-16 units. Bot mentions can trigger bilingual answers even in channels with translation disabled. Restrict the bot's channel access accordingly.
+The Gateway ignores bots and direct messages. Automatic translation uses a one-second cooldown per sender per server. Long translations split into embed descriptions of up to 4,096 UTF-16 units. Mentions are opt-in and independent of translation. They require a saved language pair on Discord.
 
 | Command | Effect | Who can use it |
 | --- | --- | --- |
@@ -87,7 +87,23 @@ The Gateway ignores bots and direct messages. Automatic translation uses a one-s
 
 Run commands in the channel you want to inspect or change. A leading channel mention may confirm the current channel. Quip rejects mentions of other channels. To add Russian as an extra language, use `!aiadmin translation activate es ja ru`.
 
-Spanish aliases are `traduccion` or `traducción` with `activar`, `estado` or `desactivar`. Command replies are in Spanish.
+Spanish aliases are `traduccion` or `traducción` with `activar`, `estado` or `desactivar`. The translation command uses the language of the command root for its replies.
+
+## Conversation preferences
+
+New conversations use neutral tone. See [profiles and glossary](docs/profiles.md) for regional settings and upgrade behavior, and the [language matrix](docs/language-matrix.md) for the ten languages and direction rules. The first two languages must be distinct. Extra languages translate into the first language.
+
+All commands below target the current Discord channel or Telegram chat. Each user controls their own language hint. Only administrators can change shared settings.
+
+| Command | Effect |
+| --- | --- |
+| `!aiadmin language` or `!aiadmin idioma` | Inspect your saved language when history is enabled. |
+| `!aiadmin language fr` | Set or correct your language hint. It expires with the speaker record. |
+| `!aiadmin language forget` or `!aiadmin idioma olvidar` | Delete your hint even when history is off. Future messages can re-establish it if history is enabled. |
+| `!aiadmin mentions on` and `!aiadmin assistant on` | Enable both switches to answer mentions. Both default to off. |
+| `!aiadmin search on` | Allow the assistant to submit questions to Tavily when a search key is present. Off by default. |
+
+Use `off` to disable a switch or `status` to inspect the switches. Spanish alternatives are `menciones`, `asistente`, `buscar` with `activar`, `desactivar` or `estado`. A search failure permits a reply without web context. The authenticated HTTP chat endpoint answers directly without search.
 
 ## Legba compatibility
 

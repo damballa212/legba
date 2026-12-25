@@ -15,7 +15,7 @@ const COMMAND_PREFIX: &str = "!aiadmin";
 use crate::{
     app::AppState,
     core::{
-        chat::{ChatResponse, answer_bilingual, answer_term, lang_flag, question_term},
+        chat::{ChatResponse, answer_term, answer_with_search, lang_flag, question_term},
         errors::AppError,
         telegram::{
             InboundTelegramContent, InboundTelegramMessage, TELEGRAM_WEBHOOK_SECRET_HEADER,
@@ -28,25 +28,6 @@ use crate::{
     },
     interfaces::http::AppErrorResponse,
 };
-
-/// Resolve a chat's configured language pair, falling back to the original
-/// es/ru default when the chat has no `telegram_chat_config` row (or the DB
-/// is unavailable) — preserves pre-existing chats' behavior unchanged.
-async fn resolve_langs(state: &AppState, chat_id: i64) -> (String, String) {
-    let Some(pool) = state.db.as_ref() else {
-        return (
-            commands::DEFAULT_LANG_A.to_owned(),
-            commands::DEFAULT_LANG_B.to_owned(),
-        );
-    };
-    match chat_config::get(pool, chat_id).await {
-        Ok(Some(cfg)) => (cfg.lang_a, cfg.lang_b),
-        _ => (
-            commands::DEFAULT_LANG_A.to_owned(),
-            commands::DEFAULT_LANG_B.to_owned(),
-        ),
-    }
-}
 
 const MAX_REPLY_UNITS: usize = 4096;
 
@@ -156,14 +137,37 @@ async fn process_inbound_message(
     if let InboundTelegramContent::Text(text) = &inbound.content
         && let Some(rest) = text.trim().strip_prefix(COMMAND_PREFIX)
     {
-        let command_reply = commands::dispatch(
-            state.db.as_ref(),
-            inbound.chat_id,
-            inbound.user_id,
-            &state.config.telegram_admin_user_ids,
+        let Some(pool) = state.db.as_ref() else {
+            return Ok(());
+        };
+        let command_reply = match crate::core::preferences::command(
+            pool,
+            &context_id,
+            &inbound.user_id.to_string(),
+            state
+                .config
+                .telegram_admin_user_ids
+                .contains(&inbound.user_id),
+            state
+                .config
+                .history_enabled
+                .then_some(state.config.retention_days),
             rest.trim(),
         )
-        .await;
+        .await
+        {
+            Some(reply) => reply,
+            None => {
+                commands::dispatch(
+                    state.db.as_ref(),
+                    inbound.chat_id,
+                    inbound.user_id,
+                    &state.config.telegram_admin_user_ids,
+                    rest.trim(),
+                )
+                .await
+            }
+        };
         telegram
             .send_message(reply(inbound.chat_id, inbound.message_id, command_reply))
             .await?;
@@ -173,7 +177,20 @@ async fn process_inbound_message(
     if !state.config.ai_enabled {
         return Ok(());
     }
-    let (lang_a, lang_b) = resolve_langs(&state, inbound.chat_id).await;
+    let Some(pool) = state.db.as_ref() else {
+        return Ok(());
+    };
+    let (lang_a, lang_b, enabled) = match chat_config::get(pool, inbound.chat_id).await? {
+        Some(c) => (c.lang_a, c.lang_b, c.translation_enabled),
+        None => (
+            commands::DEFAULT_LANG_A.into(),
+            commands::DEFAULT_LANG_B.into(),
+            true,
+        ),
+    };
+    if !enabled && !matches!(&inbound.content, InboundTelegramContent::Mention(_)) {
+        return Ok(());
+    }
 
     let translate = |text: String, source_type| service::TranslationRequest {
         text,
@@ -252,7 +269,13 @@ async fn process_inbound_message(
             );
         }
         InboundTelegramContent::Mention(question) => {
-            let response = answer_bilingual(&state.config, &question, &lang_a, &lang_b).await?;
+            let settings = crate::core::preferences::settings(pool, &context_id).await?;
+            if !settings.mentions || !settings.assistant {
+                return Ok(());
+            }
+            let response =
+                answer_with_search(&state.config, &question, &lang_a, &lang_b, settings.search)
+                    .await?;
             let text_reply = mention_reply_text(&lang_a, &lang_b, &response, &inbound.display_name);
             telegram
                 .send_message(reply(inbound.chat_id, inbound.message_id, text_reply))

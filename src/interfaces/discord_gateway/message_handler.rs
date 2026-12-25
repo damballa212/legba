@@ -9,7 +9,7 @@ use twilight_model::{channel::Message, user::User};
 
 use crate::{
     core::{
-        chat::{answer_bilingual, answer_term, lang_flag, question_term},
+        chat::{answer_term, answer_with_search, lang_flag, question_term},
         discord::channel_config,
         errors::{AppError, AppResult},
         translation::{TranslationPlatform, TranslationRequest, TranslationSourceType, service},
@@ -60,8 +60,30 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
         let pool = runtime.state.db.as_ref();
         let reply = match pool {
             Some(pool) => {
-                commands::dispatch(pool, is_admin, &guild_id_str, &channel_id_str, rest.trim())
-                    .await
+                let channel = crate::core::conversation::discord(&guild_id_str, &channel_id_str);
+                let cfg = &runtime.state.config;
+                match crate::core::preferences::command(
+                    pool,
+                    &channel,
+                    &msg.author.id.to_string(),
+                    is_admin,
+                    cfg.history_enabled.then_some(cfg.retention_days),
+                    rest.trim(),
+                )
+                .await
+                {
+                    Some(reply) => reply,
+                    None => {
+                        commands::dispatch(
+                            pool,
+                            is_admin,
+                            &guild_id_str,
+                            &channel_id_str,
+                            rest.trim(),
+                        )
+                        .await
+                    }
+                }
             }
             None => "❌ Base de datos no configurada.".to_owned(),
         };
@@ -230,17 +252,29 @@ async fn handle_mention(
         return;
     }
 
-    // Use the channel's configured languages if translation is set up there,
-    // otherwise fall back to the same defaults RedBot used.
-    let (lang_a, lang_b) = match runtime.state.db.as_ref() {
-        Some(pool) => match channel_config::get(pool, channel_id_str, guild_id).await {
-            Ok(Some(c)) if c.translation_enabled => (c.lang_a, c.lang_b),
-            _ => ("es".to_owned(), "ja".to_owned()),
-        },
-        None => ("es".to_owned(), "ja".to_owned()),
+    let Some(pool) = runtime.state.db.as_ref() else {
+        return;
     };
+    let key = crate::core::conversation::discord(guild_id, channel_id_str);
+    let Ok(settings) = crate::core::preferences::settings(pool, &key).await else {
+        return;
+    };
+    if !settings.mentions || !settings.assistant {
+        return;
+    }
+    let Ok(Some(channel)) = channel_config::get(pool, channel_id_str, guild_id).await else {
+        return;
+    };
+    let (lang_a, lang_b) = (channel.lang_a, channel.lang_b);
 
-    let response = match answer_bilingual(&runtime.state.config, &question, &lang_a, &lang_b).await
+    let response = match answer_with_search(
+        &runtime.state.config,
+        &question,
+        &lang_a,
+        &lang_b,
+        settings.search,
+    )
+    .await
     {
         Ok(response) => response,
         Err(_) => {

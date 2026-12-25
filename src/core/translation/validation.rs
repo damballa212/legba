@@ -1,5 +1,6 @@
+use crate::core::languages::lookup;
+pub use crate::core::languages::normalize_supported_lang;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::fmt;
 use tracing::warn;
 
@@ -44,56 +45,53 @@ pub struct ParsedTranslation {
     pub target_lang: String,
 }
 
-/// Parse LLM response as JSON {translated, source_lang}. Fall back to raw text + character detection.
+#[derive(Deserialize)]
+struct Response {
+    translated: String,
+    source_lang: String,
+}
+
+fn decode(raw: &str) -> Option<Response> {
+    let raw = raw.trim();
+    let json = raw
+        .strip_prefix("```json")
+        .or_else(|| raw.strip_prefix("```"))
+        .and_then(|body| body.strip_suffix("```"))
+        .unwrap_or(raw);
+    // Serde also accepts positional arrays for structs.
+    if !json.trim_start().starts_with('{') {
+        return None;
+    }
+    let mut response: Response = serde_json::from_str(json).ok()?;
+    response.translated = response.translated.trim().to_owned();
+    response.source_lang = response.source_lang.trim().to_owned();
+    (!response.translated.is_empty() && !response.source_lang.is_empty()).then_some(response)
+}
+
+/// Legacy best-effort parser. Provider responses must use the strict parser below.
 pub fn parse_translation_response(
     raw: &str,
     input: &str,
     lang_a: &str,
     lang_b: &str,
 ) -> (String, String, String) {
-    let trimmed = raw.trim();
-
-    if let Some(parsed) = parsed_translation_from_json(trimmed, lang_a, lang_b) {
-        return parsed;
+    if let Some(response) = decode(raw) {
+        let target = if response.source_lang == lang_a {
+            lang_b
+        } else {
+            lang_a
+        };
+        return (response.translated, response.source_lang, target.to_owned());
     }
-
-    let stripped = trimmed
-        .strip_prefix("```json")
-        .or_else(|| trimmed.strip_prefix("```"))
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(trimmed)
-        .trim();
-
-    if stripped != trimmed
-        && let Some(parsed) = parsed_translation_from_json(stripped, lang_a, lang_b)
-    {
-        return parsed;
-    }
-
-    warn!("LLM did not return valid JSON, falling back to character detection");
-    let (source, target) = detect_langs_by_chars(input, trimmed, lang_a, lang_b);
-    (trimmed.to_owned(), source, target)
-}
-
-fn parsed_translation_from_json(
-    raw: &str,
-    lang_a: &str,
-    lang_b: &str,
-) -> Option<(String, String, String)> {
-    let parsed = serde_json::from_str::<Value>(raw).ok()?;
-    let translated = parsed["translated"].as_str()?.trim().to_owned();
-    let source = parsed["source_lang"].as_str()?.trim().to_owned();
-
-    if translated.is_empty() || source.is_empty() {
-        return None;
-    }
-
-    let target = if source == lang_a {
-        lang_b.to_owned()
+    warn!("Missing translation JSON, inferring direction from the channel pair");
+    let reverse = (!matches_script(input, lang_a) && matches_script(input, lang_b))
+        || (!matches_script(raw, lang_b) && matches_script(raw, lang_a));
+    let (source, target) = if reverse {
+        (lang_b, lang_a)
     } else {
-        lang_a.to_owned()
+        (lang_a, lang_b)
     };
-    Some((translated, source, target))
+    (raw.trim().to_owned(), source.to_owned(), target.to_owned())
 }
 
 pub fn parse_and_validate_translation_response(
@@ -102,8 +100,31 @@ pub fn parse_and_validate_translation_response(
     lang_a: &str,
     lang_b: &str,
 ) -> Result<ParsedTranslation, String> {
-    let (translated, source_lang, target_lang) =
-        parse_translation_response(raw, input, lang_a, lang_b);
+    parse_translation_with_extras(raw, input, lang_a, lang_b, &[])
+}
+
+pub fn parse_translation_with_extras(
+    raw: &str,
+    input: &str,
+    lang_a: &str,
+    lang_b: &str,
+    extra_langs: &[String],
+) -> Result<ParsedTranslation, String> {
+    let Response {
+        translated,
+        source_lang,
+    } = decode(raw).ok_or_else(|| "Invalid translation JSON".to_owned())?;
+    if lookup(&source_lang).is_none()
+        || (source_lang != lang_a && source_lang != lang_b && !extra_langs.contains(&source_lang))
+    {
+        return Err("Invalid translation source".to_owned());
+    }
+    let target_lang = if source_lang == lang_a {
+        lang_b
+    } else {
+        lang_a
+    }
+    .to_owned();
     validate_translation_result(
         input,
         &translated,
@@ -150,109 +171,95 @@ pub fn validate_translation_result(
         });
     }
 
-    if dominant_lang_by_script(input, lang_a, lang_b) == Some(target_lang.to_owned()) {
+    let input = input.trim();
+    // Names and emoji can survive translation unchanged, even across scripts.
+    if translated == input && preserved_token(input) {
+        return Ok(());
+    }
+    if !matches_script(input, source_lang)
+        || !matches_script(translated, target_lang)
+        || (input.chars().any(char::is_alphabetic) && !translated.chars().any(char::is_alphabetic))
+    {
         return Err(ValidationError {
             code: ValidationCode::OutputWrongScript,
-            message: format!("input already appears to be in target language '{target_lang}'"),
+            message: "text does not match the declared writing system".to_owned(),
         });
     }
 
-    match expected_output_script(target_lang) {
-        ExpectedScript::Cyrillic if !has_cyrillic(translated) => {
-            return Err(ValidationError {
-                code: ValidationCode::OutputWrongScript,
-                message: "expected Cyrillic output for Russian target".to_owned(),
-            });
-        }
-        ExpectedScript::Japanese if !has_japanese(translated) => {
-            return Err(ValidationError {
-                code: ValidationCode::OutputWrongScript,
-                message: "expected Japanese output for Japanese target".to_owned(),
-            });
-        }
-        ExpectedScript::Latin if has_cyrillic(translated) || has_japanese(translated) => {
-            return Err(ValidationError {
-                code: ValidationCode::OutputWrongScript,
-                message: "expected Latin-script output for Spanish target".to_owned(),
-            });
-        }
-        ExpectedScript::Latin => {}
-        ExpectedScript::Any => {}
-        _ => {}
-    }
-
-    if let Some(input_lang) = dominant_lang_by_script(input, lang_a, lang_b)
-        && dominant_lang_by_script(translated, lang_a, lang_b).as_deref()
-            == Some(input_lang.as_str())
+    let es_en = matches!((source_lang, target_lang), ("es", "en") | ("en", "es"));
+    if translated == input
+        || (es_en
+            && dominant_lang_es_en(translated) == Some(source_lang)
+            && count_markers(
+                translated,
+                if source_lang == "es" {
+                    SPANISH_MARKERS
+                } else {
+                    ENGLISH_MARKERS
+                },
+            ) >= 3)
     {
         return Err(ValidationError {
             code: ValidationCode::OutputLooksLikeSource,
-            message: format!("translation appears to remain in source language '{input_lang}'"),
+            message: "translation appears to repeat the source".to_owned(),
         });
     }
-
     Ok(())
 }
 
-pub fn normalize_supported_lang(value: &str) -> Option<String> {
-    let cleaned = value
-        .trim()
-        .chars()
-        .filter(|c| !matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}'))
-        .collect::<String>()
-        .to_lowercase()
-        .replace('_', "-");
-    let code = match cleaned.as_str() {
-        "es" | "spanish" | "espanol" | "español" => "es",
-        "ja" | "japanese" | "japones" | "japonés" => "ja",
-        "ru" | "russian" | "ruso" | "русский" => "ru",
-        "ky" | "kyrgyz" | "kirghiz" => "ky",
-        "en" | "english" | "ingles" | "inglés" => "en",
-        "pt" | "portuguese" | "portugues" | "portugués" => "pt",
-        "fr" | "french" | "frances" | "francés" => "fr",
-        "de" | "german" | "aleman" | "alemán" => "de",
-        "zh" | "chinese" | "chino" => "zh",
-        "ko" | "korean" | "coreano" => "ko",
-        _ => cleaned.split('-').next().filter(|base| {
-            matches!(
-                *base,
-                "es" | "ja" | "ru" | "ky" | "en" | "pt" | "fr" | "de" | "zh" | "ko"
-            )
-        })?,
-    };
-    Some(code.to_owned())
-}
-
-fn is_japanese_char(c: char) -> bool {
-    matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF)
-}
-
-fn is_cyrillic_char(c: char) -> bool {
-    matches!(c as u32, 0x0400..=0x04FF)
-}
-
-fn has_japanese(text: &str) -> bool {
-    text.chars().any(is_japanese_char)
-}
-
-fn has_cyrillic(text: &str) -> bool {
-    text.chars().any(is_cyrillic_char)
-}
-
-enum ExpectedScript {
-    Cyrillic,
-    Japanese,
-    Latin,
-    Any,
-}
-
-fn expected_output_script(lang: &str) -> ExpectedScript {
-    match lang {
-        "ru" | "ky" => ExpectedScript::Cyrillic,
-        "ja" => ExpectedScript::Japanese,
-        "es" | "en" | "pt" | "fr" | "de" => ExpectedScript::Latin,
-        _ => ExpectedScript::Any,
+fn preserved_token(text: &str) -> bool {
+    let words: Vec<_> = text
+        .split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphabetic))
+        .collect();
+    if words.len() <= 1 {
+        // Unspaced sentences are common in Chinese and Japanese.
+        return text
+            .chars()
+            .filter(|&c| is_han(c) || is_kana(c) || is_hangul(c))
+            .count()
+            <= 4;
     }
+    words.len() <= 4
+        && words
+            .iter()
+            .all(|word| word.chars().next().is_some_and(char::is_uppercase))
+}
+
+fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
+}
+
+fn is_kana(c: char) -> bool {
+    matches!(c as u32, 0x3041..=0x309F | 0x30A1..=0x30FA | 0x30FC..=0x30FF | 0xFF66..=0xFF9D)
+}
+
+fn is_hangul(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7A3)
+}
+
+fn is_cyrillic(c: char) -> bool {
+    matches!(c as u32, 0x0400..=0x052F)
+}
+
+fn is_latin(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(c as u32, 0x00C0..=0x024F | 0x1E00..=0x1EFF)
+}
+
+// Check compatibility only. Quoted names and mixed messages may use other scripts.
+fn matches_script(text: &str, lang: &str) -> bool {
+    let mut letters = text.chars().filter(|c| c.is_alphabetic()).peekable();
+    if letters.peek().is_none() {
+        return true;
+    }
+    letters.any(|c| match lang {
+        "ru" | "ky" => is_cyrillic(c),
+        "ja" => is_kana(c) || is_han(c),
+        "zh" => is_han(c),
+        "ko" => is_hangul(c),
+        "es" | "en" | "pt" | "fr" | "de" => is_latin(c),
+        _ => false,
+    })
 }
 
 /// Common Spanish/English function words used to tell the two apart when script
@@ -291,86 +298,29 @@ fn dominant_lang_es_en(text: &str) -> Option<&'static str> {
     }
 }
 
-fn dominant_lang_by_script(text: &str, lang_a: &str, lang_b: &str) -> Option<String> {
-    let japanese = text.chars().filter(|&c| is_japanese_char(c)).count();
-    let cyrillic = text.chars().filter(|&c| is_cyrillic_char(c)).count();
-    let latin = text.chars().filter(|&c| c.is_ascii_alphabetic()).count();
-
-    if japanese >= 2 && japanese > cyrillic && japanese > latin / 2 {
-        return Some("ja".to_owned());
-    }
-    if cyrillic >= 3 && cyrillic > japanese && cyrillic > latin / 2 {
-        return Some(
-            if lang_a == "ky" || lang_b == "ky" {
-                "ky"
-            } else {
-                "ru"
-            }
-            .to_owned(),
-        );
-    }
-    if latin >= 4 && japanese == 0 && cyrillic == 0 {
-        let is_es_en_pair = matches!((lang_a, lang_b), ("es", "en") | ("en", "es"));
-        if is_es_en_pair {
-            return dominant_lang_es_en(text).map(str::to_owned);
-        }
-        if lang_a == "es" || lang_b == "es" {
-            return Some("es".to_owned());
-        }
-    }
-
-    None
-}
-
-/// Returns true only when the message contains enough unambiguous characters
-/// to reliably identify the sender's language.
+/// A single writing system is a history hint, not proof of language identity.
 pub fn is_unambiguous_lang(text: &str) -> bool {
-    let japanese: usize = text.chars().filter(|&c| is_japanese_char(c)).count();
-    let cyrillic: usize = text.chars().filter(|&c| is_cyrillic_char(c)).count();
-    let latin: usize = text.chars().filter(|&c| c.is_ascii_alphabetic()).count();
-
-    let total = japanese + cyrillic + latin;
-    if total < 4 {
-        return false;
+    let mut script = None;
+    let mut count = 0;
+    for c in text.chars().filter(|c| c.is_alphabetic()) {
+        let current = if is_latin(c) {
+            "latin"
+        } else if is_cyrillic(c) {
+            "cyrillic"
+        } else if is_han(c) || is_kana(c) {
+            "japanese_or_chinese"
+        } else if is_hangul(c) {
+            "hangul"
+        } else {
+            return false;
+        };
+        if script.is_some_and(|previous| previous != current) {
+            return false;
+        }
+        script = Some(current);
+        count += 1;
     }
-
-    if japanese >= 2 && latin <= 2 && cyrillic == 0 {
-        return true;
-    }
-    if cyrillic >= 3 && latin <= 2 && japanese == 0 {
-        return true;
-    }
-    if latin >= 4 && japanese == 0 && cyrillic == 0 {
-        return true;
-    }
-
-    false
-}
-
-fn detect_langs_by_chars(
-    input: &str,
-    output: &str,
-    lang_a: &str,
-    lang_b: &str,
-) -> (String, String) {
-    let output_has_japanese = output.chars().any(is_japanese_char);
-    let output_has_cyrillic = output.chars().any(is_cyrillic_char);
-    let input_has_japanese = input.chars().any(is_japanese_char);
-    let input_has_cyrillic = input.chars().any(is_cyrillic_char);
-
-    let (src, tgt) = if output_has_japanese {
-        ("es", "ja")
-    } else if output_has_cyrillic {
-        ("es", "ru")
-    } else if input_has_japanese {
-        ("ja", "es")
-    } else if input_has_cyrillic {
-        ("ru", "es")
-    } else {
-        (lang_a, lang_b)
-    };
-
-    (src.to_owned(), tgt.to_owned())
+    count >= 4
 }
 
 #[cfg(test)]

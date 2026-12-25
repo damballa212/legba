@@ -125,5 +125,7 @@ async fn upgrade_keeps_existing_platform_settings_and_history() {
       AND EXISTS(SELECT 1 FROM telegram_chat_config WHERE chat_id=-42 AND lang_a='fr' AND lang_b='de')
       AND EXISTS(SELECT 1 FROM translation_history WHERE channel_id='1' AND bot_msg='hola')").fetch_one(&mut *tx).await.unwrap();
     assert!(preserved);
+    let legacy_count:i64=sqlx::query_scalar("SELECT count(*) FROM translation_profiles WHERE conversation_id IN ('discord:1:2:1','telegram:-42') AND tone='legacy'").fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(legacy_count, 2);
     tx.rollback().await.unwrap();
 }

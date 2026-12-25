@@ -7,6 +7,9 @@ use crate::core::errors::AppError;
 /// Call Tavily Search API and return a short context string ready to inject
 /// into an LLM prompt. Returns None if the key is missing or the call fails.
 pub async fn tavily_search(api_key: &str, query: &str) -> Option<String> {
+    search_at("https://api.tavily.com/search", api_key, query).await
+}
+async fn search_at(endpoint: &str, api_key: &str, query: &str) -> Option<String> {
     let payload = serde_json::json!({
         "api_key": api_key,
         "query": query,
@@ -16,7 +19,7 @@ pub async fn tavily_search(api_key: &str, query: &str) -> Option<String> {
     });
 
     let response = crate::core::transport::client()
-        .post("https://api.tavily.com/search")
+        .post(endpoint)
         .timeout(Duration::from_secs(5))
         .header("Content-Type", "application/json")
         .json(&payload)
@@ -60,5 +63,25 @@ pub async fn tavily_search(api_key: &str, query: &str) -> Option<String> {
         None
     } else {
         Some(snippets.join("\n\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+    #[tokio::test]
+    async fn unavailable_search_yields_no_context() {
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&mock)
+            .await;
+        assert!(
+            search_at(&mock.uri(), "fixture", "question")
+                .await
+                .is_none()
+        );
     }
 }

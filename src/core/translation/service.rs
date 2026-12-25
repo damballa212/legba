@@ -11,7 +11,7 @@ use crate::core::{
         TranslationValidationStatus,
         history::{HistoryEntry, recent_history, sender_language},
         is_unambiguous_lang, normalize_supported_lang,
-        prompt::build_messages,
+        prompt::build_messages_with_profile,
         providers::Providers,
         push_history, update_speaker,
         validation::ParsedTranslation,
@@ -89,6 +89,7 @@ pub async fn translate(
         ));
     }
 
+    let (a, b, extras) = validate_langs(&req.lang_a, &req.lang_b, &req.extra_langs)?;
     let providers = Providers::resolve(config)?;
     let started_at = Instant::now();
 
@@ -96,17 +97,22 @@ pub async fn translate(
     let memory = db.filter(|_| config.history_enabled && config.retention_days > 0);
     let (history, sender_lang) = load_context(memory, req, config.retention_days).await;
 
-    let messages = build_messages(
+    let profile = match db {
+        Some(pool) => crate::core::profile::load(pool, &req.channel_id).await?,
+        None => Default::default(),
+    };
+    let messages = build_messages_with_profile(
         &req.text,
-        &req.lang_a,
-        &req.lang_b,
-        &req.extra_langs,
+        &a,
+        &b,
+        &extras,
         &history,
         sender_lang.as_deref(),
+        &profile,
     );
 
     let result = providers
-        .translate(&messages, &req.text, &req.lang_a, &req.lang_b)
+        .translate(&messages, &req.text, &a, &b, &extras)
         .await;
 
     let latency_ms = started_at.elapsed().as_millis();
@@ -236,10 +242,16 @@ pub fn validate_langs(
             "invalid lang_b '{lang_b}': expected a supported ISO 639-1 code"
         ))
     })?;
-    let extras: Vec<String> = extra_langs
-        .iter()
-        .filter_map(|l| normalize_supported_lang(l))
-        .filter(|l| l != &a && l != &b)
-        .collect();
+    if a == b {
+        return Err(AppError::Validation("choose two distinct languages".into()));
+    }
+    let mut extras = Vec::new();
+    for raw in extra_langs {
+        let code = normalize_supported_lang(raw)
+            .ok_or_else(|| AppError::Validation("unsupported additional language".into()))?;
+        if code != a && code != b && !extras.contains(&code) {
+            extras.push(code);
+        }
+    }
     Ok((a, b, extras))
 }

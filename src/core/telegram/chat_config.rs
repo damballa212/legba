@@ -6,6 +6,7 @@ use crate::core::errors::AppResult;
 #[derive(Debug, Clone)]
 pub struct ChatConfig {
     pub chat_id: i64,
+    pub translation_enabled: bool,
     pub lang_a: String,
     pub lang_b: String,
 }
@@ -13,13 +14,14 @@ pub struct ChatConfig {
 /// Fetch a chat's configured language pair, if it has ever been set.
 pub async fn get(pool: &PgPool, chat_id: i64) -> AppResult<Option<ChatConfig>> {
     let row =
-        sqlx::query("SELECT chat_id, lang_a, lang_b FROM telegram_chat_config WHERE chat_id = $1")
+        sqlx::query("SELECT chat_id, translation_enabled, lang_a, lang_b FROM telegram_chat_config WHERE chat_id = $1")
             .bind(chat_id)
             .fetch_optional(pool)
             .await?;
 
     Ok(row.map(|r| ChatConfig {
         chat_id: r.get("chat_id"),
+        translation_enabled: r.get("translation_enabled"),
         lang_a: r.get("lang_a"),
         lang_b: r.get("lang_b"),
     }))
@@ -32,6 +34,7 @@ pub async fn upsert(pool: &PgPool, chat_id: i64, lang_a: &str, lang_b: &str) -> 
         INSERT INTO telegram_chat_config (chat_id, lang_a, lang_b, updated_at)
         VALUES ($1, $2, $3, now())
         ON CONFLICT (chat_id) DO UPDATE SET
+            translation_enabled = TRUE,
             lang_a = EXCLUDED.lang_a,
             lang_b = EXCLUDED.lang_b,
             updated_at = now()
@@ -46,6 +49,23 @@ pub async fn upsert(pool: &PgPool, chat_id: i64, lang_a: &str, lang_b: &str) -> 
     Ok(())
 }
 
+/// A chat without a row translates by default. Preserve any saved pair.
+pub async fn disable(pool: &PgPool, chat_id: i64) -> AppResult<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO telegram_chat_config (chat_id, translation_enabled)
+        VALUES ($1, FALSE)
+        ON CONFLICT (chat_id) DO UPDATE SET
+            translation_enabled = FALSE,
+            updated_at = now()
+        "#,
+    )
+    .bind(chat_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,6 +74,7 @@ mod tests {
     fn chat_config_is_clone_and_debug() {
         let cfg = ChatConfig {
             chat_id: 123,
+            translation_enabled: true,
             lang_a: "es".to_owned(),
             lang_b: "en".to_owned(),
         };

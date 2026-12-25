@@ -2,12 +2,13 @@
 
 use sqlx::PgPool;
 
-use crate::core::{telegram::chat_config, translation::validation::normalize_supported_lang};
+use crate::core::{
+    commands::{Locale, Subcommand},
+    telegram::chat_config,
+};
 
 pub const DEFAULT_LANG_A: &str = "es";
 pub const DEFAULT_LANG_B: &str = "ru";
-
-use crate::core::commands::{Subcommand, normalize_root, normalize_subcommand};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
@@ -15,6 +16,9 @@ enum Action {
         chat_id: i64,
         lang_a: String,
         lang_b: String,
+    },
+    Deactivate {
+        chat_id: i64,
     },
     Status {
         chat_id: i64,
@@ -28,74 +32,138 @@ pub async fn dispatch(
     admins: &[i64],
     rest: &str,
 ) -> String {
+    let locale = Locale::from_command(rest);
     let action = match authorize(chat_id, user_id, admins, rest) {
         Ok(action) => action,
         Err(reply) => return reply,
     };
     let Some(pool) = pool else {
-        return "❌ Base de datos no configurada.".to_owned();
+        return locale
+            .text(
+                "❌ Base de datos no configurada.",
+                "❌ Database is not configured.",
+            )
+            .into();
     };
     match action {
-        Action::Status { chat_id } => estado(pool, chat_id).await,
+        Action::Status { chat_id } => match chat_config::get(pool, chat_id).await {
+            Ok(config) => status(locale, config.as_ref()),
+            Err(_) => locale.read_error(),
+        },
+        Action::Deactivate { chat_id } => match chat_config::disable(pool, chat_id).await {
+            Ok(()) => locale
+                .text(
+                    "✅ Traducción desactivada en este chat.",
+                    "✅ Translation disabled in this chat.",
+                )
+                .into(),
+            Err(_) => locale.write_error(),
+        },
         Action::Activate {
             chat_id,
             lang_a,
             lang_b,
         } => match chat_config::upsert(pool, chat_id, &lang_a, &lang_b).await {
-            Ok(()) => format!("✅ Traducción configurada en este chat: {lang_a} ↔ {lang_b}"),
-            Err(_) => "❌ No se pudo guardar la configuración de traducción.".to_owned(),
+            Ok(()) => format!(
+                "✅ {}: {lang_a} ↔ {lang_b}",
+                locale.text(
+                    "Traducción activada en este chat",
+                    "Translation enabled in this chat"
+                )
+            ),
+            Err(_) => locale.write_error(),
         },
     }
 }
 
 fn authorize(chat_id: i64, user_id: i64, admins: &[i64], rest: &str) -> Result<Action, String> {
-    let mut args = rest.split_whitespace();
-    if !args.next().is_some_and(normalize_root) {
-        return Err("❓ Comando no reconocido. Usá `!aiadmin traduccion activar <idioma1> <idioma2>` o `!aiadmin traduccion estado`.".to_owned());
-    }
-    let Some(sub) = args.next() else {
-        return Err("Uso: `!aiadmin traduccion activar <idioma1> <idioma2>` o `estado`".to_owned());
-    };
-    match normalize_subcommand(sub) {
-        Some(Subcommand::Status) => return Ok(Action::Status { chat_id }),
-        Some(Subcommand::Activate) if !admins.contains(&user_id) => {
-            return Err("Solo un administrador autorizado puede cambiar los idiomas.".to_owned());
+    let locale = Locale::from_command(rest);
+    let (command, mut args) = locale.parse(rest, admins.contains(&user_id))?;
+    match (command, args.next(), args.next(), args.next()) {
+        (Subcommand::Status, None, None, None) => Ok(Action::Status { chat_id }),
+        (Subcommand::Deactivate, None, None, None) => Ok(Action::Deactivate { chat_id }),
+        (Subcommand::Activate, Some(a), Some(b), None) => {
+            let (lang_a, lang_b) = locale.pair(a, b)?;
+            Ok(Action::Activate {
+                chat_id,
+                lang_a,
+                lang_b,
+            })
         }
-        Some(Subcommand::Activate) => {}
-        Some(Subcommand::Deactivate) | None => {
-            return Err(
-                "❓ Subcomando desconocido. Usá `activar` o `estado` (o `activate`/`status`)."
-                    .to_owned(),
-            );
-        }
+        _ => Err(locale.usage()),
     }
-    let (Some(raw_a), Some(raw_b)) = (args.next(), args.next()) else {
-        return Err("Uso: `!aiadmin traduccion activar <idioma1> <idioma2>`".to_owned());
-    };
-    let language = |raw: &str| {
-        normalize_supported_lang(raw).ok_or_else(|| format!("❌ Idioma '{raw}' no reconocido."))
-    };
-    Ok(Action::Activate {
-        chat_id,
-        lang_a: language(raw_a)?,
-        lang_b: language(raw_b)?,
-    })
 }
 
-async fn estado(pool: &PgPool, chat_id: i64) -> String {
-    match chat_config::get(pool, chat_id).await {
-        Ok(Some(cfg)) => format!("ℹ️ Este chat traduce: {} ↔ {}", cfg.lang_a, cfg.lang_b),
-        Ok(None) => format!(
-            "ℹ️ Este chat no tiene configuración propia, usa el par por defecto: \
-             {DEFAULT_LANG_A} ↔ {DEFAULT_LANG_B}"
+fn status(locale: Locale, config: Option<&chat_config::ChatConfig>) -> String {
+    match config {
+        Some(cfg) => {
+            let state = if cfg.translation_enabled {
+                locale.text("Traducción activa", "Translation enabled")
+            } else {
+                locale.text("Traducción desactivada", "Translation disabled")
+            };
+            format!("ℹ️ {state}: {} ↔ {}", cfg.lang_a, cfg.lang_b)
+        }
+        None => format!(
+            "ℹ️ {}: {DEFAULT_LANG_A} ↔ {DEFAULT_LANG_B}",
+            locale.text(
+                "Traducción activa por defecto",
+                "Translation enabled by default"
+            )
         ),
-        Err(_) => "❌ No se pudo leer la configuración de traducción.".to_owned(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::commands::{normalize_root, normalize_subcommand};
+
+    #[test]
+    fn disabling_requires_a_trusted_user_and_targets_only_this_chat() {
+        assert_eq!(
+            authorize(-42, 7, &[7], "translation deactivate"),
+            Ok(Action::Deactivate { chat_id: -42 })
+        );
+        assert!(
+            authorize(-42, 8, &[7], "traduccion desactivar")
+                .unwrap_err()
+                .contains("administrador")
+        );
+        for args in [
+            "desactivar 42",
+            "estado 42",
+            "activar es",
+            "activar es ru en",
+            "activar es español",
+            "activar xx ru",
+        ] {
+            assert!(authorize(-42, 7, &[7], &format!("traducción {args}")).is_err());
+        }
+    }
+
+    #[test]
+    fn status_distinguishes_defaults_and_saved_settings() {
+        assert_eq!(
+            status(Locale::English, None),
+            "ℹ️ Translation enabled by default: es ↔ ru"
+        );
+        let mut cfg = chat_config::ChatConfig {
+            chat_id: 42,
+            translation_enabled: false,
+            lang_a: "fr".into(),
+            lang_b: "de".into(),
+        };
+        assert_eq!(
+            status(Locale::Spanish, Some(&cfg)),
+            "ℹ️ Traducción desactivada: fr ↔ de"
+        );
+        cfg.translation_enabled = true;
+        assert_eq!(
+            status(Locale::English, Some(&cfg)),
+            "ℹ️ Translation enabled: fr ↔ de"
+        );
+    }
 
     #[test]
     fn normalize_root_accepts_spanish_and_english() {
@@ -133,7 +201,10 @@ mod tests {
         for admins in [&[][..], &[42][..]] {
             assert_eq!(
                 authorize(42, 7, admins, "translation activate es ru"),
-                Err("Solo un administrador autorizado puede cambiar los idiomas.".to_owned())
+                Err(
+                    "❌ Only an authorized administrator can change translation settings."
+                        .to_owned()
+                )
             );
             assert_eq!(
                 authorize(42, 7, admins, "translation status"),
