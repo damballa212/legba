@@ -23,6 +23,21 @@ async fn main() -> AppResult<()> {
 
     let pool = connect_pool(config.database_url.expose_secret()).await?;
     run_migrations(&pool).await?;
+    let cleanup_pool = pool.clone();
+    let retention_days = config.retention_days;
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if legba::core::translation::history::purge_expired(&cleanup_pool, retention_days)
+                .await
+                .is_err()
+            {
+                warn!("conversation retention sweep failed");
+            }
+        }
+    });
     let addr = config.server_addr();
     let state = AppState::new(config, pool, telegram_bot_username);
     let app = build_router(state.clone());
@@ -56,8 +71,8 @@ async fn fetch_telegram_bot_username(config: &AppConfig) -> Option<String> {
     let token = config.telegram_bot_token.as_ref()?;
     let client = match TelegramClient::new(token.expose_secret().to_owned()) {
         Ok(client) => client,
-        Err(error) => {
-            warn!(error = %error, "failed to build Telegram client for getMe");
+        Err(_) => {
+            warn!("failed to build Telegram client for getMe");
             return None;
         }
     };
@@ -68,8 +83,8 @@ async fn fetch_telegram_bot_username(config: &AppConfig) -> Option<String> {
             warn!("Telegram getMe returned no username; @mention detection disabled");
             None
         }
-        Err(error) => {
-            warn!(error = %error, "Telegram getMe failed; @mention detection disabled");
+        Err(_) => {
+            warn!("Telegram getMe failed; @mention detection disabled");
             None
         }
     }

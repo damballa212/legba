@@ -41,6 +41,7 @@ impl TelegramClient {
         }
 
         let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| AppError::Discord(format!("failed to build Telegram HTTP client: {e}")))?;
@@ -104,15 +105,7 @@ impl TelegramClient {
             .send()
             .await
             .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(AppError::Discord(format!(
-                "Telegram file download failed: {status} - {body}"
-            )));
-        }
-
-        Ok(response.bytes().await?.to_vec())
+        crate::core::audio::read_bounded(response, crate::core::audio::MAX_BYTES).await
     }
 
     pub async fn download_file_by_id(&self, file_id: &str) -> AppResult<Vec<u8>> {

@@ -47,13 +47,13 @@ pub async fn dispatch(
     pool: &PgPool,
     is_admin: bool,
     guild_id: &str,
-    default_channel_id: &str,
+    channel_id: &str,
     rest: &str,
 ) -> String {
     let mut parts = rest.split_whitespace();
     match parts.next() {
         Some(token) if normalize_root(token) => {
-            handle_traduccion(pool, is_admin, guild_id, default_channel_id, parts).await
+            handle_traduccion(pool, is_admin, guild_id, channel_id, parts).await
         }
         _ => "❓ Comando no reconocido. Usá `!aiadmin traduccion activar|desactivar|estado` \
              (o `translation activate|deactivate|status`)."
@@ -65,7 +65,7 @@ async fn handle_traduccion<'a>(
     pool: &PgPool,
     is_admin: bool,
     guild_id: &str,
-    default_channel_id: &'a str,
+    channel_id: &'a str,
     mut args: impl Iterator<Item = &'a str>,
 ) -> String {
     let Some(sub) = args.next() else {
@@ -77,65 +77,60 @@ async fn handle_traduccion<'a>(
             .to_owned();
     };
 
+    if !authorized(is_admin, subcommand) {
+        return ADMIN_ONLY_MSG.to_owned();
+    }
+    let Some(args) = current_channel_args(channel_id, subcommand, args) else {
+        return "❌ Usá el comando en el canal que querés configurar y revisá los argumentos."
+            .to_owned();
+    };
     match subcommand {
-        Subcommand::Activate => {
-            if !is_admin {
-                return ADMIN_ONLY_MSG.to_owned();
-            }
-            activar(pool, guild_id, default_channel_id, args).await
-        }
-        Subcommand::Deactivate => {
-            if !is_admin {
-                return ADMIN_ONLY_MSG.to_owned();
-            }
-            desactivar(pool, default_channel_id, args).await
-        }
-        Subcommand::Status => estado(pool, guild_id).await,
+        Subcommand::Activate => activar(pool, guild_id, channel_id, args.into_iter()).await,
+        Subcommand::Deactivate => desactivar(pool, guild_id, channel_id).await,
+        Subcommand::Status => estado(pool, guild_id, channel_id).await,
     }
 }
 
-/// Parse a leading `<#channel_id>` mention if present, returning the resolved
-/// channel id and the remaining tokens (language args).
-fn take_channel_mention<'a>(
-    default_channel_id: &'a str,
-    mut args: impl Iterator<Item = &'a str>,
-) -> (String, Vec<&'a str>) {
-    let mut remaining = args.by_ref().peekable();
-    if let Some(first) = remaining.peek()
-        && let Some(id) = parse_channel_mention(first)
+fn authorized(is_admin: bool, subcommand: Subcommand) -> bool {
+    is_admin || subcommand == Subcommand::Status
+}
+
+// A mention may confirm the event channel but can never select another one.
+fn current_channel_args<'a>(
+    channel_id: &str,
+    command: Subcommand,
+    args: impl Iterator<Item = &'a str>,
+) -> Option<Vec<&'a str>> {
+    let mut args = args.peekable();
+    if args
+        .peek()
+        .is_some_and(|first| *first == format!("<#{channel_id}>"))
     {
-        remaining.next();
-        return (id, remaining.collect());
+        args.next();
     }
-    (default_channel_id.to_owned(), remaining.collect())
-}
-
-fn parse_channel_mention(token: &str) -> Option<String> {
-    let inner = token.strip_prefix("<#")?.strip_suffix('>')?;
-    if !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit()) {
-        Some(inner.to_owned())
-    } else {
-        None
+    let rest: Vec<_> = args.collect();
+    if rest.iter().any(|arg| arg.contains("<#"))
+        || (command != Subcommand::Activate && !rest.is_empty())
+    {
+        return None;
     }
+    Some(rest)
 }
 
 async fn activar<'a>(
     pool: &PgPool,
     guild_id: &str,
-    default_channel_id: &'a str,
-    args: impl Iterator<Item = &'a str>,
+    channel_id: &str,
+    mut rest: impl Iterator<Item = &'a str>,
 ) -> String {
-    let (channel_id, mut rest) = take_channel_mention(default_channel_id, args);
-    rest.reverse(); // so we can `pop()` from the front in original order
-
-    let lang_a = match rest.pop() {
+    let lang_a = match rest.next() {
         Some(token) => match normalize_supported_lang(token) {
             Some(code) => code,
             None => return format!("❌ Idioma '{token}' no reconocido."),
         },
         None => DEFAULT_LANG_A.to_owned(),
     };
-    let lang_b = match rest.pop() {
+    let lang_b = match rest.next() {
         Some(token) => match normalize_supported_lang(token) {
             Some(code) => code,
             None => return format!("❌ Idioma '{token}' no reconocido."),
@@ -144,7 +139,7 @@ async fn activar<'a>(
     };
 
     let mut extra_langs = Vec::new();
-    while let Some(token) = rest.pop() {
+    for token in rest {
         match normalize_supported_lang(token) {
             Some(code) if code != lang_a && code != lang_b && !extra_langs.contains(&code) => {
                 extra_langs.push(code);
@@ -156,7 +151,7 @@ async fn activar<'a>(
 
     match channel_config::upsert(
         pool,
-        &channel_id,
+        channel_id,
         guild_id,
         true,
         &lang_a,
@@ -177,14 +172,8 @@ async fn activar<'a>(
     }
 }
 
-async fn desactivar<'a>(
-    pool: &PgPool,
-    default_channel_id: &'a str,
-    args: impl Iterator<Item = &'a str>,
-) -> String {
-    let (channel_id, _rest) = take_channel_mention(default_channel_id, args);
-
-    let existing = match channel_config::get(pool, &channel_id).await {
+async fn desactivar(pool: &PgPool, guild_id: &str, channel_id: &str) -> String {
+    let existing = match channel_config::get(pool, channel_id, guild_id).await {
         Ok(existing) => existing,
         Err(_) => return "❌ No se pudo leer la configuración de traducción.".to_owned(),
     };
@@ -196,35 +185,27 @@ async fn desactivar<'a>(
         return format!("ℹ️ <#{channel_id}> ya estaba desactivado.");
     }
 
-    match channel_config::set_enabled(pool, &channel_id, false).await {
+    match channel_config::set_enabled(pool, channel_id, guild_id, false).await {
         Ok(true) => format!("✅ Traducción desactivada en <#{channel_id}>."),
         Ok(false) => format!("ℹ️ <#{channel_id}> no tenía traducción activada."),
         Err(_) => "❌ No se pudo actualizar la configuración de traducción.".to_owned(),
     }
 }
 
-async fn estado(pool: &PgPool, guild_id: &str) -> String {
-    match channel_config::list_enabled_for_guild(pool, guild_id).await {
-        Ok(channels) if channels.is_empty() => {
-            "ℹ️ No hay canales con traducción activa en este servidor.".to_owned()
+async fn estado(pool: &PgPool, guild_id: &str, channel_id: &str) -> String {
+    match channel_config::get(pool, channel_id, guild_id).await {
+        Ok(Some(c)) if c.translation_enabled => {
+            let extras = if c.extra_langs.is_empty() {
+                String::new()
+            } else {
+                format!(" (+ {})", c.extra_langs.join(", "))
+            };
+            format!(
+                "✅ Traducción activa en <#{channel_id}>: {} ↔ {}{extras}",
+                c.lang_a, c.lang_b
+            )
         }
-        Ok(channels) => {
-            let lines: Vec<String> = channels
-                .into_iter()
-                .map(|c| {
-                    let extras = if c.extra_langs.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" (+ {})", c.extra_langs.join(", "))
-                    };
-                    format!(
-                        "• <#{}>: {} ↔ {}{}",
-                        c.channel_id, c.lang_a, c.lang_b, extras
-                    )
-                })
-                .collect();
-            format!("**Canales con traducción activa:**\n{}", lines.join("\n"))
-        }
+        Ok(_) => "ℹ️ La traducción está desactivada en este canal.".to_owned(),
         Err(_) => "❌ No se pudo leer la configuración de traducción.".to_owned(),
     }
 }
@@ -234,33 +215,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_valid_channel_mention() {
+    fn only_admins_can_change_settings() {
+        for cmd in [Subcommand::Activate, Subcommand::Deactivate] {
+            assert!(!authorized(false, cmd));
+            assert!(authorized(true, cmd));
+        }
+        assert!(authorized(false, Subcommand::Status));
+    }
+
+    #[test]
+    fn commands_never_redirect_to_another_channel() {
+        for cmd in [
+            Subcommand::Activate,
+            Subcommand::Deactivate,
+            Subcommand::Status,
+        ] {
+            for input in ["<#111>", "<#abc>", "<#999> <#111>", "es ja <#111>"] {
+                assert!(current_channel_args("999", cmd, input.split_whitespace()).is_none());
+            }
+            assert!(current_channel_args("999", cmd, "<#999>".split_whitespace()).is_some());
+        }
         assert_eq!(
-            parse_channel_mention("<#123456789>"),
-            Some("123456789".to_owned())
+            current_channel_args(
+                "999",
+                Subcommand::Activate,
+                "<#999> es ja".split_whitespace()
+            )
+            .unwrap(),
+            ["es", "ja"]
         );
-    }
-
-    #[test]
-    fn rejects_non_numeric_channel_mention() {
-        assert_eq!(parse_channel_mention("<#abc>"), None);
-        assert_eq!(parse_channel_mention("general"), None);
-        assert_eq!(parse_channel_mention("es"), None);
-    }
-
-    #[test]
-    fn take_channel_mention_falls_back_to_default() {
-        let (channel_id, rest) = take_channel_mention("999", vec!["es", "ja"].into_iter());
-        assert_eq!(channel_id, "999");
-        assert_eq!(rest, vec!["es", "ja"]);
-    }
-
-    #[test]
-    fn take_channel_mention_uses_leading_mention() {
-        let (channel_id, rest) =
-            take_channel_mention("999", vec!["<#111>", "es", "ja"].into_iter());
-        assert_eq!(channel_id, "111");
-        assert_eq!(rest, vec!["es", "ja"]);
     }
 
     #[test]

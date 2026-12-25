@@ -43,6 +43,8 @@ jobs:
           curl -fsSL --retry 3 https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz -o "$RUNNER_TEMP/audit.tgz"
           echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $RUNNER_TEMP/audit.tgz" | sha256sum -c
           tar -xzf "$RUNNER_TEMP/audit.tgz" -C "$HOME/.cargo/bin" --strip-components=1 --wildcards '*/cargo-audit'
+      - name: Ensure FFmpeg is available for synthetic voice tests
+        run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
       - run: ./verify.sh
         env:
           TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/quip_test

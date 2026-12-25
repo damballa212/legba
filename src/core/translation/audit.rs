@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Value as JsonValue, json};
+use serde_json::json;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -36,20 +36,12 @@ pub struct TranslationEvent {
     pub platform: TranslationPlatform,
     pub source_type: TranslationSourceType,
     pub channel_id: String,
-    pub message_id: Option<String>,
-    pub user_id: Option<String>,
-    pub display_name: Option<String>,
-    pub input_text: String,
-    pub output_text: Option<String>,
     pub lang_a: String,
     pub lang_b: String,
     pub source_lang: Option<String>,
     pub target_lang: Option<String>,
-    pub home_lang: Option<String>,
     pub model_used: Option<String>,
-    pub fallback_chain: JsonValue,
     pub validation_status: TranslationValidationStatus,
-    pub validation_error: Option<String>,
     pub latency_ms: Option<i32>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -60,7 +52,6 @@ impl TranslationEvent {
         platform: TranslationPlatform,
         source_type: TranslationSourceType,
         channel_id: impl Into<String>,
-        input_text: impl Into<String>,
         lang_a: impl Into<String>,
         lang_b: impl Into<String>,
         validation_status: TranslationValidationStatus,
@@ -70,69 +61,29 @@ impl TranslationEvent {
             platform,
             source_type,
             channel_id: channel_id.into(),
-            message_id: None,
-            user_id: None,
-            display_name: None,
-            input_text: input_text.into(),
-            output_text: None,
             lang_a: lang_a.into(),
             lang_b: lang_b.into(),
             source_lang: None,
             target_lang: None,
-            home_lang: None,
             model_used: None,
-            fallback_chain: json!([]),
             validation_status,
-            validation_error: None,
             latency_ms: None,
             created_at: OffsetDateTime::now_utc(),
         }
-    }
-
-    pub fn with_message(mut self, message_id: impl Into<String>) -> Self {
-        self.message_id = Some(message_id.into());
-        self
-    }
-
-    pub fn with_user(
-        mut self,
-        user_id: impl Into<String>,
-        display_name: impl Into<String>,
-    ) -> Self {
-        self.user_id = Some(user_id.into());
-        self.display_name = Some(display_name.into());
-        self
-    }
-
-    pub fn with_output(mut self, output_text: impl Into<String>) -> Self {
-        self.output_text = Some(output_text.into());
-        self
     }
 
     pub fn with_languages(
         mut self,
         source_lang: impl Into<String>,
         target_lang: impl Into<String>,
-        home_lang: impl Into<String>,
     ) -> Self {
         self.source_lang = Some(source_lang.into());
         self.target_lang = Some(target_lang.into());
-        self.home_lang = Some(home_lang.into());
         self
     }
 
     pub fn with_model(mut self, model_used: impl Into<String>) -> Self {
         self.model_used = Some(model_used.into());
-        self
-    }
-
-    pub fn with_fallback_chain(mut self, fallback_chain: JsonValue) -> Self {
-        self.fallback_chain = fallback_chain;
-        self
-    }
-
-    pub fn with_validation_error(mut self, validation_error: impl Into<String>) -> Self {
-        self.validation_error = Some(validation_error.into());
         self
     }
 
@@ -153,6 +104,9 @@ impl TranslationEventRepository {
     }
 
     pub async fn create(&self, event: &TranslationEvent) -> AppResult<()> {
+        if event.channel_id.trim().is_empty() {
+            return Ok(());
+        }
         let platform = serde_json::to_value(event.platform)?
             .as_str()
             .unwrap_or_default()
@@ -173,49 +127,28 @@ impl TranslationEventRepository {
                 platform,
                 source_type,
                 channel_id,
-                message_id,
-                user_id,
-                display_name,
-                input_text,
-                output_text,
                 lang_a,
                 lang_b,
                 source_lang,
                 target_lang,
-                home_lang,
                 model_used,
-                fallback_chain,
                 validation_status,
-                validation_error,
                 latency_ms,
                 created_at
             )
-            VALUES (
-                $1, $2, $3, $4, $5,
-                $6, $7, $8, $9, $10,
-                $11, $12, $13, $14, $15,
-                $16, $17, $18, $19, $20
-            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             "#,
         )
         .bind(event.id)
         .bind(platform)
         .bind(source_type)
         .bind(&event.channel_id)
-        .bind(&event.message_id)
-        .bind(&event.user_id)
-        .bind(&event.display_name)
-        .bind(&event.input_text)
-        .bind(&event.output_text)
         .bind(&event.lang_a)
         .bind(&event.lang_b)
         .bind(&event.source_lang)
         .bind(&event.target_lang)
-        .bind(&event.home_lang)
         .bind(&event.model_used)
-        .bind(&event.fallback_chain)
         .bind(validation_status)
-        .bind(&event.validation_error)
         .bind(event.latency_ms)
         .bind(event.created_at)
         .execute(&self.pool)
@@ -229,6 +162,9 @@ impl TranslationEventRepository {
         channel_id: &str,
         limit: i64,
     ) -> AppResult<Vec<TranslationEvent>> {
+        if channel_id.trim().is_empty() {
+            return Ok(vec![]);
+        }
         let rows = sqlx::query_as::<_, TranslationEventRow>(
             r#"
             SELECT
@@ -236,20 +172,12 @@ impl TranslationEventRepository {
                 platform,
                 source_type,
                 channel_id,
-                message_id,
-                user_id,
-                display_name,
-                input_text,
-                output_text,
                 lang_a,
                 lang_b,
                 source_lang,
                 target_lang,
-                home_lang,
                 model_used,
-                fallback_chain,
                 validation_status,
-                validation_error,
                 latency_ms,
                 created_at
             FROM translation_events
@@ -268,7 +196,6 @@ impl TranslationEventRepository {
 }
 
 mod db {
-    use serde_json::Value as JsonValue;
     use time::OffsetDateTime;
     use uuid::Uuid;
 
@@ -278,20 +205,12 @@ mod db {
         pub platform: String,
         pub source_type: String,
         pub channel_id: String,
-        pub message_id: Option<String>,
-        pub user_id: Option<String>,
-        pub display_name: Option<String>,
-        pub input_text: String,
-        pub output_text: Option<String>,
         pub lang_a: String,
         pub lang_b: String,
         pub source_lang: Option<String>,
         pub target_lang: Option<String>,
-        pub home_lang: Option<String>,
         pub model_used: Option<String>,
-        pub fallback_chain: JsonValue,
         pub validation_status: String,
-        pub validation_error: Option<String>,
         pub latency_ms: Option<i32>,
         pub created_at: OffsetDateTime,
     }
@@ -306,20 +225,12 @@ impl TryFrom<TranslationEventRow> for TranslationEvent {
             platform: serde_json::from_value(json!(row.platform))?,
             source_type: serde_json::from_value(json!(row.source_type))?,
             channel_id: row.channel_id,
-            message_id: row.message_id,
-            user_id: row.user_id,
-            display_name: row.display_name,
-            input_text: row.input_text,
-            output_text: row.output_text,
             lang_a: row.lang_a,
             lang_b: row.lang_b,
             source_lang: row.source_lang,
             target_lang: row.target_lang,
-            home_lang: row.home_lang,
             model_used: row.model_used,
-            fallback_chain: row.fallback_chain,
             validation_status: serde_json::from_value(json!(row.validation_status))?,
-            validation_error: row.validation_error,
             latency_ms: row.latency_ms,
             created_at: row.created_at,
         })

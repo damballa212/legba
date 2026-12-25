@@ -1,4 +1,4 @@
-use super::history::{HistoryEntry, Speaker};
+use super::{history::HistoryEntry, normalize_supported_lang};
 use serde_json::{Value, json};
 
 const BASE_RULES: &str = r#"You are a real-time translator embedded in a Discord server used for language exchange. Your output is ONLY a JSON object with the translation — nothing else.
@@ -12,7 +12,7 @@ Rules:
 - Preserve tone, emotion, register (formal/informal), line breaks, punctuation, and proper names exactly. Combined punctuation like !? or ！？ must be preserved.
 - Translate slang and expressions to natural target-language equivalents — never literally.
 - Laughter like "jaja", "jajaja", "JAJAJA", "lol", "wwww", "笑", "хаха" are language-neutral — determine the language from the rest of the message, then translate accordingly.
-- Use the active speaker list as stable home-language context, not as the language of every message. If a known Spanish speaker writes something ambiguous, treat it as Spanish and translate to their target language. Same for other speakers.
+- Use the sender language hint only to resolve ambiguity.
 - This is a language exchange channel — users may practice writing in a language they are learning. ALWAYS translate regardless. If a known Spanish speaker writes in Russian/Japanese (practicing), translate it back to Spanish so they can verify their attempt. If a known Russian/Japanese speaker writes Spanish (practicing), translate it back to their home language. Never skip translation."#;
 
 const VENEZUELAN_SLANG_ES_HEADER: &str =
@@ -259,33 +259,17 @@ fn build_system_prompt(lang_a: &str, lang_b: &str, extra_langs: &[String]) -> St
 }
 
 /// Build the full message array for the translation LLM call.
-#[allow(clippy::too_many_arguments)]
 pub fn build_messages(
     text: &str,
     lang_a: &str,
     lang_b: &str,
     extra_langs: &[String],
     history: &[HistoryEntry],
-    speakers: &[Speaker],
-    sender_user_id: Option<&str>,
-    sender_display_name: Option<&str>,
+    sender_lang: Option<&str>,
 ) -> Vec<Value> {
     let mut system_content = build_system_prompt(lang_a, lang_b, extra_langs);
-
-    if !speakers.is_empty() {
-        system_content.push_str("\n\nKnown speakers in this channel (stable home language):\n");
-        for s in speakers {
-            let name = if s.display_name.is_empty() {
-                &s.user_id
-            } else {
-                &s.display_name
-            };
-            let lang_label = lang_full(&s.lang);
-            system_content.push_str(&format!(
-                "- {} (id:{}): home language {}\n",
-                name, s.user_id, lang_label
-            ));
-        }
+    if let Some(lang) = sender_lang.and_then(normalize_supported_lang) {
+        system_content.push_str(&format!("\nSender language hint: {}.", lang_full(&lang)));
     }
 
     let mut messages = vec![json!({"role": "system", "content": system_content})];
@@ -295,19 +279,9 @@ pub fn build_messages(
         messages.push(json!({"role": "assistant", "content": entry.bot_msg}));
     }
 
-    // Final instruction with sender identity
-    let sender_info = match (sender_display_name, sender_user_id) {
-        (Some(name), Some(id)) => format!("Message from: {} (id:{}). ", name, id),
-        (Some(name), None) => format!("Message from: {}. ", name),
-        (None, Some(id)) => format!("Message from user id:{}. ", id),
-        (None, None) => String::new(),
-    };
-
     messages.push(json!({
         "role": "system",
-        "content": format!(
-            "{sender_info}Translate the following message. Respond with JSON only."
-        )
+        "content": "Translate the following message. Respond with JSON only."
     }));
     messages.push(json!({"role": "user", "content": text}));
 

@@ -70,7 +70,7 @@ pub fn parse_translation_response(
         return parsed;
     }
 
-    warn!(raw = %trimmed, "LLM did not return valid JSON, falling back to character detection");
+    warn!("LLM did not return valid JSON, falling back to character detection");
     let (source, target) = detect_langs_by_chars(input, trimmed, lang_a, lang_b);
     (trimmed.to_owned(), source, target)
 }

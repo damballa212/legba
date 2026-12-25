@@ -8,7 +8,7 @@ use crate::core::{
 
 impl DiscordClient {
     /// Create a category channel
-    #[instrument(skip(self), name = "discord.create_category")]
+    #[instrument(skip_all, name = "discord.create_category")]
     pub async fn create_category(
         &self,
         guild_id: &str,
@@ -16,7 +16,7 @@ impl DiscordClient {
         position: Option<i32>,
     ) -> AppResult<String> {
         let url = format!("{}/guilds/{}/channels", self.base_url, guild_id);
-        debug!(name, "creating category");
+        debug!("creating category");
 
         let mut payload = json!({
             "name": name,
@@ -44,12 +44,12 @@ impl DiscordClient {
             .ok_or_else(|| AppError::Discord("missing channel id in response".to_owned()))?
             .to_owned();
 
-        debug!(category_id = %id, "category created");
+        debug!("category created");
         Ok(id)
     }
 
     /// Create a text channel
-    #[instrument(skip(self), name = "discord.create_text_channel")]
+    #[instrument(skip_all, name = "discord.create_text_channel")]
     pub async fn create_text_channel(
         &self,
         guild_id: &str,
@@ -59,7 +59,7 @@ impl DiscordClient {
         position: Option<i32>,
     ) -> AppResult<String> {
         let url = format!("{}/guilds/{}/channels", self.base_url, guild_id);
-        debug!(name, category_id, "creating text channel");
+        debug!("creating text channel");
 
         let mut payload = json!({
             "name": name,
@@ -92,12 +92,12 @@ impl DiscordClient {
             .ok_or_else(|| AppError::Discord("missing channel id in response".to_owned()))?
             .to_owned();
 
-        debug!(channel_id = %id, "text channel created");
+        debug!("text channel created");
         Ok(id)
     }
 
     /// Create a voice channel
-    #[instrument(skip(self), name = "discord.create_voice_channel")]
+    #[instrument(skip_all, name = "discord.create_voice_channel")]
     pub async fn create_voice_channel(
         &self,
         guild_id: &str,
@@ -106,7 +106,7 @@ impl DiscordClient {
         position: Option<i32>,
     ) -> AppResult<String> {
         let url = format!("{}/guilds/{}/channels", self.base_url, guild_id);
-        debug!(name, category_id, "creating voice channel");
+        debug!("creating voice channel");
 
         let mut payload = json!({
             "name": name,
@@ -135,15 +135,15 @@ impl DiscordClient {
             .ok_or_else(|| AppError::Discord("missing channel id in response".to_owned()))?
             .to_owned();
 
-        debug!(channel_id = %id, "voice channel created");
+        debug!("voice channel created");
         Ok(id)
     }
 
     /// Rename a channel
-    #[instrument(skip(self), name = "discord.rename_channel")]
+    #[instrument(skip_all, name = "discord.rename_channel")]
     pub async fn rename_channel(&self, channel_id: &str, new_name: &str) -> AppResult<()> {
         let url = format!("{}/channels/{}", self.base_url, channel_id);
-        debug!(channel_id, new_name, "renaming channel");
+        debug!("renaming channel");
 
         let payload = json!({
             "name": new_name,
@@ -160,15 +160,15 @@ impl DiscordClient {
             )));
         }
 
-        debug!(channel_id, "channel renamed");
+        debug!("channel renamed");
         Ok(())
     }
 
     /// Move a channel to a different category
-    #[instrument(skip(self), name = "discord.move_channel")]
+    #[instrument(skip_all, name = "discord.move_channel")]
     pub async fn move_channel(&self, channel_id: &str, new_category_id: &str) -> AppResult<()> {
         let url = format!("{}/channels/{}", self.base_url, channel_id);
-        debug!(channel_id, new_category_id, "moving channel");
+        debug!("moving channel");
 
         let payload = json!({
             "parent_id": new_category_id,
@@ -185,15 +185,15 @@ impl DiscordClient {
             )));
         }
 
-        debug!(channel_id, "channel moved");
+        debug!("channel moved");
         Ok(())
     }
 
     /// Update channel topic
-    #[instrument(skip(self), name = "discord.update_topic")]
+    #[instrument(skip_all, name = "discord.update_topic")]
     pub async fn update_topic(&self, channel_id: &str, new_topic: &str) -> AppResult<()> {
         let url = format!("{}/channels/{}", self.base_url, channel_id);
-        debug!(channel_id, "updating channel topic");
+        debug!("updating channel topic");
 
         let payload = json!({
             "topic": new_topic,
@@ -210,12 +210,12 @@ impl DiscordClient {
             )));
         }
 
-        debug!(channel_id, "topic updated");
+        debug!("topic updated");
         Ok(())
     }
 
     /// Create a role
-    #[instrument(skip(self), name = "discord.create_role")]
+    #[instrument(skip_all, name = "discord.create_role")]
     pub async fn create_role(
         &self,
         guild_id: &str,
@@ -226,7 +226,7 @@ impl DiscordClient {
         mentionable: bool,
     ) -> AppResult<String> {
         let url = format!("{}/guilds/{}/roles", self.base_url, guild_id);
-        debug!(name, permissions, "creating role");
+        debug!("creating role");
 
         let payload = json!({
             "name": name,
@@ -253,15 +253,15 @@ impl DiscordClient {
             .ok_or_else(|| AppError::Discord("missing role id in response".to_owned()))?
             .to_owned();
 
-        debug!(role_id = %id, "role created");
+        debug!("role created");
         Ok(id)
     }
 
     /// Delete a channel
-    #[instrument(skip(self), name = "discord.delete_channel")]
+    #[instrument(skip_all, name = "discord.delete_channel")]
     pub async fn delete_channel(&self, channel_id: &str) -> AppResult<()> {
         let url = format!("{}/channels/{}", self.base_url, channel_id);
-        debug!(channel_id, "deleting channel");
+        debug!("deleting channel");
 
         let response = self.http.delete(&url).send().await?;
 
@@ -274,12 +274,12 @@ impl DiscordClient {
             )));
         }
 
-        debug!(channel_id, "channel deleted");
+        debug!("channel deleted");
         Ok(())
     }
 
     /// Modify a role's permission bits
-    #[instrument(skip(self), name = "discord.modify_role_permissions")]
+    #[instrument(skip_all, name = "discord.modify_role_permissions")]
     pub async fn modify_role_permissions(
         &self,
         guild_id: &str,
@@ -287,7 +287,7 @@ impl DiscordClient {
         permissions: u64,
     ) -> AppResult<()> {
         let url = format!("{}/guilds/{}/roles/{}", self.base_url, guild_id, role_id);
-        debug!(role_id, permissions, "modifying role permissions");
+        debug!("modifying role permissions");
 
         let payload = json!({ "permissions": permissions.to_string() });
 
@@ -302,15 +302,15 @@ impl DiscordClient {
             )));
         }
 
-        debug!(role_id, "role permissions modified");
+        debug!("role permissions modified");
         Ok(())
     }
 
     /// Delete a role
-    #[instrument(skip(self), name = "discord.delete_role")]
+    #[instrument(skip_all, name = "discord.delete_role")]
     pub async fn delete_role(&self, guild_id: &str, role_id: &str) -> AppResult<()> {
         let url = format!("{}/guilds/{}/roles/{}", self.base_url, guild_id, role_id);
-        debug!(role_id, "deleting role");
+        debug!("deleting role");
 
         let response = self.http.delete(&url).send().await?;
 
@@ -323,12 +323,12 @@ impl DiscordClient {
             )));
         }
 
-        debug!(role_id, "role deleted");
+        debug!("role deleted");
         Ok(())
     }
 
     /// Set a permission overwrite on a channel for a role or member
-    #[instrument(skip(self), name = "discord.set_channel_permissions")]
+    #[instrument(skip_all, name = "discord.set_channel_permissions")]
     pub async fn set_channel_permissions(
         &self,
         channel_id: &str,
@@ -341,10 +341,7 @@ impl DiscordClient {
             "{}/channels/{}/permissions/{}",
             self.base_url, channel_id, overwrite_id
         );
-        debug!(
-            channel_id,
-            overwrite_id, "setting channel permission overwrite"
-        );
+        debug!("setting channel permission overwrite");
 
         let payload = json!({
             "allow": allow.to_string(),
@@ -363,12 +360,12 @@ impl DiscordClient {
             )));
         }
 
-        debug!(channel_id, overwrite_id, "channel permission overwrite set");
+        debug!("channel permission overwrite set");
         Ok(())
     }
 
     /// Delete a permission overwrite on a channel
-    #[instrument(skip(self), name = "discord.delete_channel_permissions")]
+    #[instrument(skip_all, name = "discord.delete_channel_permissions")]
     pub async fn delete_channel_permissions(
         &self,
         channel_id: &str,
@@ -378,10 +375,7 @@ impl DiscordClient {
             "{}/channels/{}/permissions/{}",
             self.base_url, channel_id, overwrite_id
         );
-        debug!(
-            channel_id,
-            overwrite_id, "deleting channel permission overwrite"
-        );
+        debug!("deleting channel permission overwrite");
 
         let response = self.http.delete(&url).send().await?;
 
@@ -394,16 +388,13 @@ impl DiscordClient {
             )));
         }
 
-        debug!(
-            channel_id,
-            overwrite_id, "channel permission overwrite deleted"
-        );
+        debug!("channel permission overwrite deleted");
         Ok(())
     }
 
     /// Send a message to a channel, optionally with embeds and as a reply to another message.
     /// Replies never ping the original author (mirrors RedBot's `mention_author=False`).
-    #[instrument(skip(self, embeds), name = "discord.create_message")]
+    #[instrument(skip_all, name = "discord.create_message")]
     pub async fn create_message(
         &self,
         channel_id: &str,
@@ -412,11 +403,7 @@ impl DiscordClient {
         reply_to_message_id: Option<&str>,
     ) -> AppResult<String> {
         let url = format!("{}/channels/{}/messages", self.base_url, channel_id);
-        debug!(
-            channel_id,
-            has_reply = reply_to_message_id.is_some(),
-            "creating message"
-        );
+        debug!("creating message");
 
         let mut payload = json!({});
         if let Some(content) = content {
@@ -453,14 +440,14 @@ impl DiscordClient {
             .ok_or_else(|| AppError::Discord("missing message id in response".to_owned()))?
             .to_owned();
 
-        debug!(message_id = %id, "message created");
+        debug!("message created");
         Ok(id)
     }
 
     /// Delete a message. Returns a typed error so callers can distinguish "we lack permission"
     /// (RedBot's `discord.Forbidden`) and "already gone" (`discord.NotFound`) from real failures,
     /// matching the original on_message fallback behavior.
-    #[instrument(skip(self), name = "discord.delete_message")]
+    #[instrument(skip_all, name = "discord.delete_message")]
     pub async fn delete_message(
         &self,
         channel_id: &str,
@@ -470,7 +457,7 @@ impl DiscordClient {
             "{}/channels/{}/messages/{}",
             self.base_url, channel_id, message_id
         );
-        debug!(channel_id, message_id, "deleting message");
+        debug!("deleting message");
 
         let response = self
             .http
@@ -481,7 +468,7 @@ impl DiscordClient {
 
         match response.status() {
             status if status.is_success() => {
-                debug!(channel_id, message_id, "message deleted");
+                debug!("message deleted");
                 Ok(())
             }
             reqwest::StatusCode::FORBIDDEN => Err(DeleteMessageError::Forbidden),

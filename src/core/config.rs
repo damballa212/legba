@@ -20,7 +20,7 @@ pub struct AppConfig {
     pub ai_model: String,
     pub ai_base_url: String,
     /// Optional dedicated API key for translation (e.g. Gemini direct).
-    /// Falls back to openai_api_key if not set.
+    /// Can inherit the AI key only on the same origin.
     pub translation_api_key: Option<SecretString>,
     /// Optional dedicated provider for audio transcription (e.g. Groq's
     /// Whisper-compatible endpoint), independent from the text translation
@@ -29,6 +29,9 @@ pub struct AppConfig {
     pub whisper_api_key: Option<SecretString>,
     pub whisper_base_url: Option<String>,
     pub whisper_model: String,
+    pub tts_api_key: Option<SecretString>,
+    pub tts_base_url: Option<String>,
+    pub tts_model: String,
     pub translation_model: String,
     pub translation_base_url: String,
     pub translation_fallback_model: Option<String>,
@@ -43,6 +46,9 @@ pub struct AppConfig {
     pub tavily_api_key: Option<SecretString>,
     pub telegram_bot_token: Option<SecretString>,
     pub telegram_webhook_secret: Option<SecretString>,
+    pub history_enabled: bool,
+    pub retention_days: u32,
+    pub telegram_admin_user_ids: Vec<i64>,
     pub telegram_allowed_chat_ids: Vec<i64>,
     pub telegram_allow_all_chats: bool,
 }
@@ -91,76 +97,40 @@ impl AppConfig {
             .unwrap_or_else(|| "info".to_owned());
 
         // AI configuration (optional)
-        let openai_api_key = values
-            .get("OPENAI_API_KEY")
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| SecretString::new(v.clone()));
+        let setting = |name: &str| {
+            values
+                .get(name)
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        };
+        let openai_api_key = setting("OPENAI_API_KEY").map(SecretString::new);
         let ai_enabled = values
             .get("AI_ENABLED")
             .map(|v| v.to_lowercase() == "true")
             .unwrap_or(false);
-        let ai_model = values
-            .get("AI_MODEL")
-            .cloned()
-            .unwrap_or_else(|| "openai/gpt-4o-mini".to_owned());
-        let ai_base_url = values
-            .get("AI_BASE_URL")
-            .cloned()
-            .unwrap_or_else(|| "https://openrouter.ai/api/v1".to_owned());
+        let ai_model = setting("AI_MODEL").unwrap_or_else(|| "openai/gpt-4o-mini".to_owned());
+        let ai_base_url =
+            setting("AI_BASE_URL").unwrap_or_else(|| "https://openrouter.ai/api/v1".to_owned());
 
-        let translation_api_key = values
-            .get("TRANSLATION_API_KEY")
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| SecretString::new(v.clone()));
-        let translation_model = values
-            .get("TRANSLATION_MODEL")
-            .cloned()
-            .unwrap_or_else(|| ai_model.clone());
-        let translation_base_url = values
-            .get("TRANSLATION_BASE_URL")
-            .cloned()
-            .unwrap_or_else(|| ai_base_url.clone());
-        let whisper_api_key = values
-            .get("WHISPER_API_KEY")
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| SecretString::new(v.clone()));
-        let whisper_base_url = values
-            .get("WHISPER_BASE_URL")
-            .filter(|v| !v.trim().is_empty())
-            .cloned();
-        let whisper_model = values
-            .get("WHISPER_MODEL")
-            .filter(|v| !v.trim().is_empty())
-            .cloned()
-            .unwrap_or_else(|| "whisper-1".to_owned());
-        let translation_fallback_model = values
-            .get("TRANSLATION_FALLBACK_MODEL")
-            .filter(|v| !v.trim().is_empty())
-            .cloned();
-        let translation_fallback_api_key = values
-            .get("TRANSLATION_FALLBACK_API_KEY")
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| SecretString::new(v.clone()));
-        let translation_fallback_base_url = values
-            .get("TRANSLATION_FALLBACK_BASE_URL")
-            .cloned()
-            .unwrap_or_else(|| ai_base_url.clone());
-        let translation_fallback2_model = values
-            .get("TRANSLATION_FALLBACK2_MODEL")
-            .filter(|v| !v.trim().is_empty())
-            .cloned();
-        let translation_fallback2_base_url = values
-            .get("TRANSLATION_FALLBACK2_BASE_URL")
-            .cloned()
-            .unwrap_or_else(|| ai_base_url.clone());
-        let translation_fallback2_api_key = values
-            .get("TRANSLATION_FALLBACK2_API_KEY")
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| SecretString::new(v.clone()));
-        let transcription_fallback_model = values
-            .get("TRANSCRIPTION_FALLBACK_MODEL")
-            .filter(|v| !v.trim().is_empty())
-            .cloned()
+        let translation_api_key = setting("TRANSLATION_API_KEY").map(SecretString::new);
+        let translation_model = setting("TRANSLATION_MODEL").unwrap_or_else(|| ai_model.clone());
+        let translation_base_url =
+            setting("TRANSLATION_BASE_URL").unwrap_or_else(|| ai_base_url.clone());
+        let whisper_api_key = setting("WHISPER_API_KEY").map(SecretString::new);
+        let whisper_base_url = setting("WHISPER_BASE_URL");
+        let whisper_model = setting("WHISPER_MODEL").unwrap_or_else(|| "whisper-1".to_owned());
+        let translation_fallback_model = setting("TRANSLATION_FALLBACK_MODEL");
+        let translation_fallback_api_key =
+            setting("TRANSLATION_FALLBACK_API_KEY").map(SecretString::new);
+        let translation_fallback_base_url =
+            setting("TRANSLATION_FALLBACK_BASE_URL").unwrap_or_else(|| ai_base_url.clone());
+        let translation_fallback2_model = setting("TRANSLATION_FALLBACK2_MODEL");
+        let translation_fallback2_base_url =
+            setting("TRANSLATION_FALLBACK2_BASE_URL").unwrap_or_else(|| ai_base_url.clone());
+        let translation_fallback2_api_key =
+            setting("TRANSLATION_FALLBACK2_API_KEY").map(SecretString::new);
+        let transcription_fallback_model = setting("TRANSCRIPTION_FALLBACK_MODEL")
             .unwrap_or_else(|| "google/gemini-2.5-flash-preview-05-20".to_owned());
         let tavily_api_key = values
             .get("TAVILY_API_KEY")
@@ -184,7 +154,36 @@ impl AppConfig {
             .transpose()?
             .unwrap_or_default();
 
+        let history_enabled = match values
+            .get("HISTORY_ENABLED")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("true") => true,
+            Some("false" | "") | None => false,
+            _ => return Err(AppError::Config("invalid HISTORY_ENABLED".to_owned())),
+        };
+        let retention_days = values
+            .get("RETENTION_DAYS")
+            .map(|v| v.trim())
+            .unwrap_or("7")
+            .parse::<u32>()
+            .ok()
+            .filter(|d| (1..=365).contains(d))
+            .ok_or_else(|| {
+                AppError::Config("RETENTION_DAYS must be between 1 and 365".to_owned())
+            })?;
+        let telegram_admin_user_ids = values
+            .get("TELEGRAM_ADMIN_USER_IDS")
+            .map(|raw| parse_chat_ids(raw))
+            .transpose()
+            .map_err(|_| AppError::Config("invalid TELEGRAM_ADMIN_USER_IDS".to_owned()))?
+            .unwrap_or_default();
+
         Ok(Self {
+            history_enabled,
+            retention_days,
+            telegram_admin_user_ids,
             app_host,
             app_port,
             database_url,
@@ -200,6 +199,9 @@ impl AppConfig {
             whisper_api_key,
             whisper_base_url,
             whisper_model,
+            tts_api_key: setting("TTS_API_KEY").map(SecretString::new),
+            tts_base_url: setting("TTS_BASE_URL"),
+            tts_model: setting("TTS_MODEL").unwrap_or_else(|| "tts-1".to_owned()),
             translation_model,
             translation_base_url,
             translation_fallback_model,
@@ -217,21 +219,59 @@ impl AppConfig {
         })
     }
 
-    /// Resolves the (api_key, base_url, model) to use for Whisper-style audio
-    /// transcription: a dedicated `WHISPER_*` provider if configured,
-    /// otherwise falls back to the text-translation provider's key/base_url
-    /// so deployments that never set `WHISPER_*` keep their current behavior.
+    pub(crate) fn translation_key(&self) -> Option<&SecretString> {
+        provider_key(
+            &self.translation_base_url,
+            self.translation_api_key.as_ref(),
+            [(&self.ai_base_url, self.openai_api_key.as_ref())],
+        )
+    }
+
+    pub(crate) fn fallback_key<'a>(
+        &'a self,
+        url: &str,
+        explicit: Option<&'a SecretString>,
+    ) -> Option<&'a SecretString> {
+        provider_key(
+            url,
+            explicit,
+            [
+                (&self.ai_base_url, self.openai_api_key.as_ref()),
+                (&self.translation_base_url, self.translation_key()),
+            ],
+        )
+    }
+
+    fn voice_credentials<'a>(
+        &'a self,
+        url: Option<&'a str>,
+        key: Option<&'a SecretString>,
+        model: &'a str,
+    ) -> Option<(&'a SecretString, &'a str, &'a str)> {
+        // Text configuration alone must never opt a conversation into voice processing.
+        let url = url?;
+        let key = provider_key(
+            url,
+            key,
+            [(&self.translation_base_url, self.translation_key())],
+        )?;
+        Some((key, url, model))
+    }
+
     pub fn whisper_credentials(&self) -> Option<(&SecretString, &str, &str)> {
-        let api_key = self
-            .whisper_api_key
-            .as_ref()
-            .or(self.translation_api_key.as_ref())
-            .or(self.openai_api_key.as_ref())?;
-        let base_url = self
-            .whisper_base_url
-            .as_deref()
-            .unwrap_or(&self.translation_base_url);
-        Some((api_key, base_url, self.whisper_model.as_str()))
+        self.voice_credentials(
+            self.whisper_base_url.as_deref(),
+            self.whisper_api_key.as_ref(),
+            &self.whisper_model,
+        )
+    }
+
+    pub fn tts_credentials(&self) -> Option<(&SecretString, &str, &str)> {
+        self.voice_credentials(
+            self.tts_base_url.as_deref(),
+            self.tts_api_key.as_ref(),
+            &self.tts_model,
+        )
     }
 
     pub fn server_addr(&self) -> SocketAddr {
@@ -239,6 +279,32 @@ impl AppConfig {
             .parse()
             .expect("AppConfig validation guarantees a valid socket address")
     }
+}
+
+pub(crate) fn provider_url(raw: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some(url)
+}
+
+// Paths may differ, but scheme, host and effective port must all match.
+fn provider_key<'a, const N: usize>(
+    target: &str,
+    explicit: Option<&'a SecretString>,
+    inherited: [(&str, Option<&'a SecretString>); N],
+) -> Option<&'a SecretString> {
+    let origin = provider_url(target)?.origin();
+    explicit.or_else(|| {
+        inherited.into_iter().find_map(|(source, key)| {
+            let key = key?;
+            (provider_url(source)?.origin() == origin).then_some(key)
+        })
+    })
 }
 
 fn parse_chat_ids(raw: &str) -> AppResult<Vec<i64>> {

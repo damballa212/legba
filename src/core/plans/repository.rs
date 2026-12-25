@@ -52,9 +52,9 @@ pub struct ExecutionStep {
 }
 
 /// Save a plan to the database
-#[instrument(skip(pool), name = "plans.save")]
+#[instrument(skip_all, name = "plans.save")]
 pub async fn save_plan(pool: &PgPool, plan: &Plan) -> AppResult<()> {
-    debug!(plan_id = %plan.id, guild_id = %plan.guild_id, "saving plan");
+    debug!("saving plan");
 
     let status_str = match plan.status {
         PlanStatus::Draft => "draft",
@@ -112,14 +112,14 @@ pub async fn save_plan(pool: &PgPool, plan: &Plan) -> AppResult<()> {
         .await?;
     }
 
-    debug!(plan_id = %plan.id, actions = plan.actions.len(), "plan saved");
+    debug!(actions = plan.actions.len(), "plan saved");
     Ok(())
 }
 
 /// Load a plan from the database
-#[instrument(skip(pool), name = "plans.load")]
+#[instrument(skip_all, name = "plans.load")]
 pub async fn load_plan(pool: &PgPool, plan_id: Uuid) -> AppResult<Plan> {
-    debug!(plan_id = %plan_id, "loading plan");
+    debug!("loading plan");
 
     // Load plan
     let row = sqlx::query(
@@ -181,14 +181,14 @@ pub async fn load_plan(pool: &PgPool, plan_id: Uuid) -> AppResult<Plan> {
         });
     }
 
-    debug!(plan_id = %plan_id, actions = plan.actions.len(), "plan loaded");
+    debug!(actions = plan.actions.len(), "plan loaded");
     Ok(plan)
 }
 
 /// Update plan status
-#[instrument(skip(pool), name = "plans.update_status")]
+#[instrument(skip_all, name = "plans.update_status")]
 pub async fn update_plan_status(pool: &PgPool, plan_id: Uuid, status: PlanStatus) -> AppResult<()> {
-    debug!(plan_id = %plan_id, status = ?status, "updating plan status");
+    debug!("updating plan status");
 
     let status_str = match status {
         PlanStatus::Draft => "draft",
@@ -217,14 +217,14 @@ pub async fn update_plan_status(pool: &PgPool, plan_id: Uuid, status: PlanStatus
         return Err(AppError::PlanNotFound(plan_id));
     }
 
-    debug!(plan_id = %plan_id, "plan status updated");
+    debug!("plan status updated");
     Ok(())
 }
 
 /// List plans for a guild
-#[instrument(skip(pool), name = "plans.list_by_guild")]
+#[instrument(skip_all, name = "plans.list_by_guild")]
 pub async fn list_plans_by_guild(pool: &PgPool, guild_id: &str) -> AppResult<Vec<Plan>> {
-    debug!(guild_id, "listing plans");
+    debug!("listing plans");
 
     let rows = sqlx::query(
         r#"
@@ -265,12 +265,12 @@ pub async fn list_plans_by_guild(pool: &PgPool, guild_id: &str) -> AppResult<Vec
         });
     }
 
-    debug!(guild_id, count = plans.len(), "plans listed");
+    debug!(count = plans.len(), "plans listed");
     Ok(plans)
 }
 
 /// Log plan execution to audit_logs
-#[instrument(skip(pool), name = "plans.log_execution")]
+#[instrument(skip_all, name = "plans.log_execution")]
 pub async fn log_plan_execution(
     pool: &PgPool,
     plan_id: Uuid,
@@ -280,7 +280,7 @@ pub async fn log_plan_execution(
     actions_executed: usize,
     actions_failed: usize,
 ) -> AppResult<()> {
-    debug!(plan_id = %plan_id, success, "logging plan execution");
+    debug!(success, "logging plan execution");
 
     let status = if success { "success" } else { "failed" };
     let metadata = serde_json::json!({
@@ -304,18 +304,17 @@ pub async fn log_plan_execution(
     .execute(pool)
     .await?;
 
-    debug!(plan_id = %plan_id, "execution logged");
+    debug!("execution logged");
     Ok(())
 }
 
-#[instrument(skip(pool), name = "plans.save_execution_steps")]
+#[instrument(skip_all, name = "plans.save_execution_steps")]
 pub async fn save_execution_steps(
     pool: &PgPool,
     plan: &Plan,
     rollback_actions: &[RollbackAction],
 ) -> AppResult<()> {
     debug!(
-        plan_id = %plan.id,
         steps = plan.actions.len(),
         rollback_actions = rollback_actions.len(),
         "saving execution steps"
@@ -377,9 +376,9 @@ pub async fn save_execution_steps(
     Ok(())
 }
 
-#[instrument(skip(pool), name = "plans.load_execution_steps")]
+#[instrument(skip_all, name = "plans.load_execution_steps")]
 pub async fn load_execution_steps(pool: &PgPool, plan_id: Uuid) -> AppResult<Vec<ExecutionStep>> {
-    debug!(plan_id = %plan_id, "loading execution steps");
+    debug!("loading execution steps");
 
     let rows = sqlx::query(
         r#"
@@ -430,7 +429,7 @@ pub async fn load_execution_steps(pool: &PgPool, plan_id: Uuid) -> AppResult<Vec
         .collect()
 }
 
-#[instrument(skip(pool), name = "plans.update_execution_step_status")]
+#[instrument(skip_all, name = "plans.update_execution_step_status")]
 pub async fn update_execution_step_status(
     pool: &PgPool,
     step_id: Uuid,

@@ -61,7 +61,7 @@ impl DiscordClient {
     }
 
     /// Get bot user info
-    #[instrument(skip(self), name = "discord.get_bot_user")]
+    #[instrument(skip_all, name = "discord.get_bot_user")]
     pub async fn get_bot_user(&self) -> AppResult<BotUser> {
         let url = format!("{}/users/@me", self.base_url);
         debug!("fetching bot user info");
@@ -78,13 +78,13 @@ impl DiscordClient {
         }
 
         let bot_user = response.json::<BotUser>().await?;
-        debug!(bot_id = %bot_user.id, username = %bot_user.username, "bot user fetched");
+        debug!("bot user fetched");
 
         Ok(bot_user)
     }
 
     /// Get guild basic info
-    #[instrument(skip(self), name = "discord.get_guild")]
+    #[instrument(skip_all, name = "discord.get_guild")]
     pub async fn get_guild(&self, guild_id: &str) -> AppResult<Guild> {
         let url = format!("{}/guilds/{}", self.base_url, guild_id);
         debug!("fetching guild info");
@@ -101,13 +101,13 @@ impl DiscordClient {
         }
 
         let guild = response.json::<Guild>().await?;
-        debug!(guild_id = %guild.id, guild_name = %guild.name, "guild fetched");
+        debug!("guild fetched");
 
         Ok(guild)
     }
 
     /// Get all channels in a guild
-    #[instrument(skip(self), name = "discord.get_channels")]
+    #[instrument(skip_all, name = "discord.get_channels")]
     pub async fn get_channels(&self, guild_id: &str) -> AppResult<Vec<Channel>> {
         let url = format!("{}/guilds/{}/channels", self.base_url, guild_id);
         debug!("fetching guild channels");
@@ -130,7 +130,7 @@ impl DiscordClient {
     }
 
     /// Get all roles in a guild
-    #[instrument(skip(self), name = "discord.get_roles")]
+    #[instrument(skip_all, name = "discord.get_roles")]
     pub async fn get_roles(&self, guild_id: &str) -> AppResult<Vec<Role>> {
         let url = format!("{}/guilds/{}/roles", self.base_url, guild_id);
         debug!("fetching guild roles");
@@ -153,7 +153,7 @@ impl DiscordClient {
     }
 
     /// Get complete guild structure for analysis
-    #[instrument(skip(self), name = "discord.get_guild_structure")]
+    #[instrument(skip_all, name = "discord.get_guild_structure")]
     pub async fn get_guild_structure(&self, guild_id: &str) -> AppResult<GuildStructure> {
         debug!("fetching complete guild structure");
 
@@ -173,7 +173,6 @@ impl DiscordClient {
         let structure = GuildStructure::from_guild(guild_with_data, bot_user.id);
 
         debug!(
-            guild_id = %structure.guild_id,
             channels = structure.channels.len(),
             categories = structure.categories.len(),
             roles = structure.roles.len(),

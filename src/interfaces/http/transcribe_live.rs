@@ -42,7 +42,7 @@ pub struct TranscribeLiveResponse {
 #[instrument(skip(state, body), name = "http.transcribe_live")]
 pub async fn transcribe_live(
     State(state): State<AppState>,
-    Path(_guild_id): Path<String>,
+    Path(guild_id): Path<String>,
     Json(body): Json<TranscribeLiveRequest>,
 ) -> Result<(StatusCode, Json<TranscribeLiveResponse>), AppErrorResponse> {
     if !state.config.ai_enabled {
@@ -68,12 +68,9 @@ pub async fn transcribe_live(
     let (lang_a, lang_b, extra_langs) =
         validate_langs(&body.lang_a, &body.lang_b, &[]).map_err(AppErrorResponse)?;
 
-    let channel_id = body
-        .channel_id
-        .clone()
-        .unwrap_or_else(|| "unknown".to_owned());
+    let channel_id = crate::core::conversation::api(&guild_id, body.channel_id.as_deref());
 
-    info!(mime = %body.mime_type, user = ?body.username, "live transcription chunk");
+    info!("live transcription chunk");
 
     let audio_bytes = BASE64
         .decode(&body.audio_b64)
@@ -96,7 +93,7 @@ pub async fn transcribe_live(
         )));
     }
 
-    info!(transcript = %transcript, "live whisper transcription done");
+    info!("live whisper transcription done");
 
     let req = service::TranslationRequest {
         text: transcript.clone(),
@@ -107,7 +104,7 @@ pub async fn transcribe_live(
         user_id: body.user_id.clone(),
         display_name: body.username.clone(),
         message_id: None,
-        platform: TranslationPlatform::Discord,
+        platform: TranslationPlatform::Api,
         source_type: TranslationSourceType::LiveVoice,
         db_context_timeout: None,
     };

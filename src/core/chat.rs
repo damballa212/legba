@@ -5,11 +5,8 @@ use time::OffsetDateTime;
 use tracing::info;
 
 use crate::core::{
-    config::AppConfig,
-    errors::AppError,
-    errors::AppResult,
-    search::tavily_search,
-    translation::{ModelSlot, call_with_fallback},
+    config::AppConfig, errors::AppError, errors::AppResult, search::tavily_search,
+    translation::providers::Providers,
 };
 
 #[derive(Debug, Serialize)]
@@ -105,20 +102,7 @@ pub async fn answer_bilingual(
         ));
     }
 
-    let api_key = config
-        .translation_api_key
-        .as_ref()
-        .or(config.openai_api_key.as_ref())
-        .ok_or_else(|| AppError::Config("No API key configured".to_owned()))?
-        .expose_secret()
-        .to_owned();
-
-    let fallback_api_key = config
-        .translation_fallback_api_key
-        .as_ref()
-        .or(config.openai_api_key.as_ref())
-        .map(|k| k.expose_secret().to_owned())
-        .unwrap_or_else(|| api_key.clone());
+    let providers = Providers::resolve(config)?;
 
     let question = question.trim().to_owned();
     if question.is_empty() {
@@ -176,32 +160,7 @@ pub async fn answer_bilingual(
 
     let started_at = Instant::now();
 
-    let fb2_api_key = config
-        .translation_fallback2_api_key
-        .as_ref()
-        .or(config.openai_api_key.as_ref())
-        .map(|k| k.expose_secret().to_owned())
-        .unwrap_or_else(|| api_key.clone());
-    let fallback2 = config
-        .translation_fallback2_model
-        .as_deref()
-        .map(|m| ModelSlot {
-            model: m,
-            base_url: &config.translation_fallback2_base_url,
-            api_key: &fb2_api_key,
-        });
-
-    let (raw, model_used) = call_with_fallback(
-        &config.translation_model,
-        config.translation_fallback_model.as_deref(),
-        &config.translation_base_url,
-        &api_key,
-        &config.ai_base_url,
-        &fallback_api_key,
-        fallback2.as_ref(),
-        &messages,
-    )
-    .await?;
+    let (raw, model_used) = providers.chat(&messages).await?;
 
     info!(
         model = %model_used,

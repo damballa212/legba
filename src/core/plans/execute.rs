@@ -87,14 +87,9 @@ pub enum RollbackType {
 }
 
 /// Execute a confirmed plan
-#[instrument(skip(discord), name = "plans.execute")]
+#[instrument(skip_all, name = "plans.execute")]
 pub async fn execute_plan(plan: &Plan, discord: &DiscordClient) -> AppResult<ExecutionResult> {
-    info!(
-        plan_id = %plan.id,
-        guild_id = %plan.guild_id,
-        actions = plan.actions.len(),
-        "executing plan"
-    );
+    info!(actions = plan.actions.len(), "executing plan");
 
     // Verify plan is confirmed
     if plan.status != PlanStatus::Confirmed {
@@ -107,11 +102,7 @@ pub async fn execute_plan(plan: &Plan, discord: &DiscordClient) -> AppResult<Exe
     let mut actions_failed = 0;
 
     for planned_action in &plan.actions {
-        debug!(
-            action_id = %planned_action.id,
-            action = ?planned_action.action,
-            "executing action"
-        );
+        debug!("executing action");
 
         match execute_action(&plan.guild_id, planned_action, discord).await {
             Ok(result) => {
@@ -126,19 +117,15 @@ pub async fn execute_plan(plan: &Plan, discord: &DiscordClient) -> AppResult<Exe
 
                 action_results.push(result);
             }
-            Err(e) => {
+            Err(_) => {
                 actions_failed += 1;
-                error!(
-                    action_id = %planned_action.id,
-                    error = %e,
-                    "action failed"
-                );
+                error!("action failed");
 
                 action_results.push(ActionResult {
                     action_id: planned_action.id,
                     success: false,
                     resource_id: None,
-                    error_message: Some(e.to_string()),
+                    error_message: Some("Plan action failed.".to_owned()),
                 });
 
                 // Stop execution on first failure
@@ -159,11 +146,8 @@ pub async fn execute_plan(plan: &Plan, discord: &DiscordClient) -> AppResult<Exe
     };
 
     info!(
-        plan_id = %plan.id,
         success,
-        actions_executed,
-        actions_failed,
-        "plan execution completed"
+        actions_executed, actions_failed, "plan execution completed"
     );
 
     Ok(ExecutionResult {
@@ -316,17 +300,13 @@ fn create_rollback_action(
 }
 
 /// Rollback a plan execution
-#[instrument(skip(discord), name = "plans.rollback")]
+#[instrument(skip_all, name = "plans.rollback")]
 pub async fn rollback_plan(
     guild_id: &str,
     rollback_data: &RollbackData,
     discord: &DiscordClient,
 ) -> AppResult<RollbackExecutionResult> {
-    info!(
-        plan_id = %rollback_data.plan_id,
-        actions = rollback_data.actions.len(),
-        "rolling back plan"
-    );
+    info!(actions = rollback_data.actions.len(), "rolling back plan");
 
     let mut action_results = Vec::new();
     let mut actions_rolled_back = 0;
@@ -334,12 +314,7 @@ pub async fn rollback_plan(
 
     // Execute rollback actions in reverse order
     for rollback_action in rollback_data.actions.iter().rev() {
-        debug!(
-            action_id = %rollback_action.action_id,
-            resource_id = %rollback_action.resource_id,
-            rollback_type = ?rollback_action.rollback_type,
-            "executing rollback action"
-        );
+        debug!("executing rollback action");
 
         let result = match &rollback_action.rollback_type {
             RollbackType::DeleteChannel => {
@@ -408,19 +383,14 @@ pub async fn rollback_plan(
                     error_message: None,
                 });
             }
-            Err(e) => {
+            Err(_) => {
                 actions_failed += 1;
-                let error_message = e.to_string();
-                warn!(
-                    resource_id = %rollback_action.resource_id,
-                    error = %error_message,
-                    "rollback action failed"
-                );
+                warn!("rollback action failed");
                 action_results.push(RollbackActionResult {
                     action_id: rollback_action.action_id,
                     resource_id: rollback_action.resource_id.clone(),
                     success: false,
-                    error_message: Some(error_message),
+                    error_message: Some("Rollback action failed.".to_owned()),
                 });
             }
         }
@@ -429,13 +399,11 @@ pub async fn rollback_plan(
     let success = actions_failed == 0;
 
     if success {
-        info!(plan_id = %rollback_data.plan_id, "rollback completed");
+        info!("rollback completed");
     } else {
         warn!(
-            plan_id = %rollback_data.plan_id,
             actions_rolled_back,
-            actions_failed,
-            "rollback completed with failures"
+            actions_failed, "rollback completed with failures"
         );
     }
 

@@ -1,13 +1,12 @@
 use axum::{
     Json,
     extract::{Path, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::{error, info, instrument};
 
+pub use super::AppErrorResponse;
 use crate::{
     app::AppState,
     core::{
@@ -51,13 +50,13 @@ pub struct AuditSummary {
 /// POST /guilds/{guild_id}/ai/analyze-audit
 ///
 /// Analyzes audit findings using AI and provides intelligent suggestions
-#[instrument(skip(state), name = "http.ai_analyze_audit")]
+#[instrument(skip_all, name = "http.ai_analyze_audit")]
 pub async fn analyze_audit(
     State(state): State<AppState>,
     Path(guild_id): Path<String>,
     Json(body): Json<AnalyzeAuditRequest>,
 ) -> Result<Json<AnalyzeAuditResponse>, AppErrorResponse> {
-    info!(guild_id = %guild_id, "analyzing audit with AI");
+    info!("analyzing audit with AI");
 
     // Check if AI is enabled
     if !state.config.ai_enabled {
@@ -155,11 +154,7 @@ pub async fn analyze_audit(
         .await
         .map_err(AppErrorResponse)?;
 
-    info!(
-        tokens_used = ?analysis.tokens_used,
-        suggestions = analysis.suggestions.len(),
-        "AI analysis complete"
-    );
+    info!(tokens_used = ?analysis.tokens_used, suggestions = analysis.suggestions.len(), "AI analysis complete");
 
     // Log audit entry
     if let Some(pool) = state.db.as_ref() {
@@ -172,8 +167,8 @@ pub async fn analyze_audit(
             }));
 
         let repo = AuditLogRepository::new(pool.clone());
-        if let Err(e) = repo.create(&audit_log).await {
-            error!(error = %e, "failed to create audit log");
+        if repo.create(&audit_log).await.is_err() {
+            error!("failed to create audit log");
         }
     }
 
@@ -181,79 +176,4 @@ pub async fn analyze_audit(
         analysis,
         audit_summary: summary,
     }))
-}
-
-/// Error response wrapper
-pub struct AppErrorResponse(pub AppError);
-
-impl From<AppError> for AppErrorResponse {
-    fn from(error: AppError) -> Self {
-        Self(error)
-    }
-}
-
-impl From<reqwest::Error> for AppErrorResponse {
-    fn from(e: reqwest::Error) -> Self {
-        Self(AppError::HttpClient(e))
-    }
-}
-
-impl From<serde_json::Error> for AppErrorResponse {
-    fn from(e: serde_json::Error) -> Self {
-        Self(AppError::Json(e))
-    }
-}
-
-impl IntoResponse for AppErrorResponse {
-    fn into_response(self) -> Response {
-        let (status, error_type, message) = match &self.0 {
-            AppError::Config(msg) => (StatusCode::INTERNAL_SERVER_ERROR, "config", msg.clone()),
-            AppError::Database(err) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "database",
-                err.to_string(),
-            ),
-            AppError::Migration(err) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "migration",
-                err.to_string(),
-            ),
-            AppError::HttpClient(err) => (StatusCode::BAD_GATEWAY, "http_client", err.to_string()),
-            AppError::Discord(msg) => (StatusCode::BAD_GATEWAY, "discord_api", msg.clone()),
-            AppError::Io(err) => (StatusCode::INTERNAL_SERVER_ERROR, "io", err.to_string()),
-            AppError::NotFound(msg) => (StatusCode::NOT_FOUND, "not_found", msg.clone()),
-            AppError::Validation(msg) => {
-                (StatusCode::UNPROCESSABLE_ENTITY, "validation", msg.clone())
-            }
-            AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, "unauthorized", msg.clone()),
-            AppError::PlanNotConfirmed(id) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "plan_not_confirmed",
-                format!("Plan {} is not confirmed", id),
-            ),
-            AppError::PlanNotFound(id) => (
-                StatusCode::NOT_FOUND,
-                "plan_not_found",
-                format!("Plan {} not found", id),
-            ),
-            AppError::Json(err) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "json_error",
-                err.to_string(),
-            ),
-        };
-
-        error!(
-            error_type = error_type,
-            message = %message,
-            "request failed"
-        );
-
-        let body = Json(json!({
-            "error": error_type,
-            "message": message,
-        }));
-
-        (status, body).into_response()
-    }
 }

@@ -1,9 +1,4 @@
-//! `!aiadmin traduccion activar <idioma1> <idioma2>|estado` for Telegram —
-//! sets or shows a chat's language pair. Mirrors the Discord `!aiadmin`
-//! command surface for muscle-memory, but skips Discord's admin-role gate:
-//! access here is already restricted by `TELEGRAM_ALLOWED_CHAT_IDS`, so
-//! anyone in an allowed chat can reconfigure it — same trust model as the
-//! pre-existing hardcoded es/ru pair it replaces.
+//! Configuration requires a permitted chat and an explicitly trusted user.
 
 use sqlx::PgPool;
 
@@ -33,60 +28,77 @@ fn normalize_subcommand(token: &str) -> Option<Subcommand> {
     }
 }
 
-/// Entry point called for any Telegram text starting with `!aiadmin`.
-/// `rest` is the text after the `!aiadmin` token (already trimmed).
-pub async fn dispatch(pool: &PgPool, chat_id: i64, rest: &str) -> String {
-    let mut parts = rest.split_whitespace();
-    match parts.next() {
-        Some(token) if normalize_root(token) => handle_traduccion(pool, chat_id, parts).await,
-        _ => "❓ Comando no reconocido. Usá `!aiadmin traduccion activar <idioma1> <idioma2>` \
-             o `!aiadmin traduccion estado`."
-            .to_owned(),
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Activate {
+        chat_id: i64,
+        lang_a: String,
+        lang_b: String,
+    },
+    Status {
+        chat_id: i64,
+    },
+}
+
+pub async fn dispatch(
+    pool: Option<&PgPool>,
+    chat_id: i64,
+    user_id: i64,
+    admins: &[i64],
+    rest: &str,
+) -> String {
+    let action = match authorize(chat_id, user_id, admins, rest) {
+        Ok(action) => action,
+        Err(reply) => return reply,
+    };
+    let Some(pool) = pool else {
+        return "❌ Base de datos no configurada.".to_owned();
+    };
+    match action {
+        Action::Status { chat_id } => estado(pool, chat_id).await,
+        Action::Activate {
+            chat_id,
+            lang_a,
+            lang_b,
+        } => match chat_config::upsert(pool, chat_id, &lang_a, &lang_b).await {
+            Ok(()) => format!("✅ Traducción configurada en este chat: {lang_a} ↔ {lang_b}"),
+            Err(_) => "❌ No se pudo guardar la configuración de traducción.".to_owned(),
+        },
     }
 }
 
-async fn handle_traduccion<'a>(
-    pool: &PgPool,
-    chat_id: i64,
-    mut args: impl Iterator<Item = &'a str>,
-) -> String {
+fn authorize(chat_id: i64, user_id: i64, admins: &[i64], rest: &str) -> Result<Action, String> {
+    let mut args = rest.split_whitespace();
+    if !args.next().is_some_and(normalize_root) {
+        return Err("❓ Comando no reconocido. Usá `!aiadmin traduccion activar <idioma1> <idioma2>` o `!aiadmin traduccion estado`.".to_owned());
+    }
     let Some(sub) = args.next() else {
-        return "Uso: `!aiadmin traduccion activar <idioma1> <idioma2>` o `estado`".to_owned();
+        return Err("Uso: `!aiadmin traduccion activar <idioma1> <idioma2>` o `estado`".to_owned());
     };
-    let Some(subcommand) = normalize_subcommand(sub) else {
-        return "❓ Subcomando desconocido. Usá `activar` o `estado` (o `activate`/`status`)."
-            .to_owned();
-    };
-
-    match subcommand {
-        Subcommand::Activate => activar(pool, chat_id, args).await,
-        Subcommand::Status => estado(pool, chat_id).await,
+    match normalize_subcommand(sub) {
+        Some(Subcommand::Status) => return Ok(Action::Status { chat_id }),
+        Some(Subcommand::Activate) if !admins.contains(&user_id) => {
+            return Err("Solo un administrador autorizado puede cambiar los idiomas.".to_owned());
+        }
+        Some(Subcommand::Activate) => {}
+        None => {
+            return Err(
+                "❓ Subcomando desconocido. Usá `activar` o `estado` (o `activate`/`status`)."
+                    .to_owned(),
+            );
+        }
     }
-}
-
-async fn activar<'a>(
-    pool: &PgPool,
-    chat_id: i64,
-    mut args: impl Iterator<Item = &'a str>,
-) -> String {
-    let Some(raw_a) = args.next() else {
-        return "Uso: `!aiadmin traduccion activar <idioma1> <idioma2>`".to_owned();
+    let (Some(raw_a), Some(raw_b)) = (args.next(), args.next()) else {
+        return Err("Uso: `!aiadmin traduccion activar <idioma1> <idioma2>`".to_owned());
     };
-    let Some(raw_b) = args.next() else {
-        return "Uso: `!aiadmin traduccion activar <idioma1> <idioma2>`".to_owned();
+    let language = |raw: &str| {
+        normalize_supported_lang(raw).ok_or_else(|| format!("❌ Idioma '{raw}' no reconocido."))
     };
-
-    let Some(lang_a) = normalize_supported_lang(raw_a) else {
-        return format!("❌ Idioma '{raw_a}' no reconocido.");
-    };
-    let Some(lang_b) = normalize_supported_lang(raw_b) else {
-        return format!("❌ Idioma '{raw_b}' no reconocido.");
-    };
-
-    match chat_config::upsert(pool, chat_id, &lang_a, &lang_b).await {
-        Ok(()) => format!("✅ Traducción configurada en este chat: {lang_a} ↔ {lang_b}"),
-        Err(_) => "❌ No se pudo guardar la configuración de traducción.".to_owned(),
-    }
+    Ok(Action::Activate {
+        chat_id,
+        lang_a: language(raw_a)?,
+        lang_b: language(raw_b)?,
+    })
 }
 
 async fn estado(pool: &PgPool, chat_id: i64) -> String {
@@ -119,5 +131,33 @@ mod tests {
         assert_eq!(normalize_subcommand("estado"), Some(Subcommand::Status));
         assert_eq!(normalize_subcommand("status"), Some(Subcommand::Status));
         assert_eq!(normalize_subcommand("borrar"), None);
+    }
+
+    #[test]
+    fn activation_is_scoped_to_the_originating_chat() {
+        for chat_id in [-42, 42] {
+            assert_eq!(
+                authorize(chat_id, 7, &[7], "traducción activar es Russian"),
+                Ok(Action::Activate {
+                    chat_id,
+                    lang_a: "es".into(),
+                    lang_b: "ru".into()
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn members_can_read_status_but_cannot_change_languages() {
+        for admins in [&[][..], &[42][..]] {
+            assert_eq!(
+                authorize(42, 7, admins, "translation activate es ru"),
+                Err("Solo un administrador autorizado puede cambiar los idiomas.".to_owned())
+            );
+            assert_eq!(
+                authorize(42, 7, admins, "translation status"),
+                Ok(Action::Status { chat_id: 42 })
+            );
+        }
     }
 }

@@ -22,7 +22,7 @@ use crate::{
         },
         safety::{Severity, audit_guild_structure},
     },
-    interfaces::http::guilds::AppErrorResponse,
+    interfaces::http::AppErrorResponse,
 };
 
 // ─── Request bodies ────────────────────────────────────────────────────────
@@ -59,13 +59,13 @@ pub struct GetPlanResponse {
 /// Creates a plan from the provided actions, immediately validates it, and
 /// returns both the plan and the validation result. The plan is persisted
 /// to PostgreSQL immediately; no in-memory fallback is allowed.
-#[instrument(skip(state), name = "http.create_plan")]
+#[instrument(skip_all, name = "http.create_plan")]
 pub async fn create_plan(
     State(state): State<AppState>,
     Path(guild_id): Path<String>,
     Json(body): Json<CreatePlanRequest>,
 ) -> Result<(StatusCode, Json<CreatePlanResponse>), AppErrorResponse> {
-    info!(guild_id = %guild_id, action_count = body.actions.len(), "creating plan");
+    info!("creating plan");
 
     let actions: Vec<PlannedAction> = body.actions.into_iter().map(PlannedAction::new).collect();
 
@@ -74,7 +74,6 @@ pub async fn create_plan(
     let pool = required_pool(&state)?;
 
     info!(
-        plan_id = %plan.id,
         valid = validation.valid,
         error_count = validation.errors.len(),
         "plan validated"
@@ -112,12 +111,12 @@ pub async fn create_plan(
 }
 
 /// GET /guilds/{guild_id}/plans/{plan_id}
-#[instrument(skip(state), name = "http.get_plan")]
+#[instrument(skip_all, name = "http.get_plan")]
 pub async fn get_plan(
     State(state): State<AppState>,
     Path((guild_id, plan_id)): Path<(String, Uuid)>,
 ) -> Result<Json<GetPlanResponse>, AppErrorResponse> {
-    info!(guild_id = %guild_id, plan_id = %plan_id, "fetching plan");
+    info!("fetching plan");
 
     let pool = required_pool(&state)?;
     let plan = load_plan(pool, plan_id).await.map_err(AppErrorResponse)?;
@@ -135,12 +134,12 @@ pub async fn get_plan(
 ///
 /// Simulates the plan without touching Discord.  Returns a per-action
 /// description of what *would* happen, including reversibility notes.
-#[instrument(skip(state), name = "http.dry_run_plan")]
+#[instrument(skip_all, name = "http.dry_run_plan")]
 pub async fn dry_run(
     State(state): State<AppState>,
     Path((guild_id, plan_id)): Path<(String, Uuid)>,
 ) -> Result<Json<DryRunResponse>, AppErrorResponse> {
-    info!(guild_id = %guild_id, plan_id = %plan_id, "running dry-run");
+    info!("running dry-run");
 
     let pool = required_pool(&state)?;
     let mut plan = load_plan(pool, plan_id).await.map_err(AppErrorResponse)?;
@@ -169,7 +168,6 @@ pub async fn dry_run(
     save_plan(pool, &plan).await.map_err(AppErrorResponse)?;
 
     info!(
-        plan_id = %plan_id,
         total_actions = result.summary.total_actions,
         sensitive = result.summary.sensitive_actions,
         "dry-run complete"
@@ -216,12 +214,12 @@ pub struct ApplyPlanResponse {
 ///
 /// Confirms a plan that has been dry-run, marking it ready for execution.
 /// This is the human approval step before applying changes to Discord.
-#[instrument(skip(state), name = "http.confirm_plan")]
+#[instrument(skip_all, name = "http.confirm_plan")]
 pub async fn confirm_plan(
     State(state): State<AppState>,
     Path((guild_id, plan_id)): Path<(String, Uuid)>,
 ) -> Result<Json<ConfirmPlanResponse>, AppErrorResponse> {
-    info!(guild_id = %guild_id, plan_id = %plan_id, "confirming plan");
+    info!("confirming plan");
 
     let pool = required_pool(&state)?;
     let mut plan = load_plan(pool, plan_id).await.map_err(AppErrorResponse)?;
@@ -247,7 +245,7 @@ pub async fn confirm_plan(
     // Save to database
     save_plan(pool, &plan).await.map_err(AppErrorResponse)?;
 
-    info!(plan_id = %plan_id, "plan confirmed");
+    info!("plan confirmed");
 
     // Log audit entry
     log_audit(
@@ -270,12 +268,12 @@ pub async fn confirm_plan(
 ///
 /// Executes a confirmed plan, applying all actions to Discord.
 /// Logs the execution to audit_logs and updates the plan status.
-#[instrument(skip(state), name = "http.apply_plan")]
+#[instrument(skip_all, name = "http.apply_plan")]
 pub async fn apply_plan(
     State(state): State<AppState>,
     Path((guild_id, plan_id)): Path<(String, Uuid)>,
 ) -> Result<Json<ApplyPlanResponse>, AppErrorResponse> {
-    info!(guild_id = %guild_id, plan_id = %plan_id, "applying plan");
+    info!("applying plan");
 
     let pool = required_pool(&state)?;
     let mut plan = load_plan(pool, plan_id).await.map_err(AppErrorResponse)?;
@@ -335,7 +333,6 @@ pub async fn apply_plan(
     };
 
     info!(
-        plan_id = %plan_id,
         success = result.success,
         actions_executed = result.actions_executed,
         actions_failed = result.actions_failed,
@@ -392,12 +389,12 @@ pub struct RollbackResponse {
     pub message: String,
 }
 
-#[instrument(skip(state), name = "http.rollback_plan")]
+#[instrument(skip_all, name = "http.rollback_plan")]
 pub async fn rollback(
     State(state): State<AppState>,
     Path((guild_id, plan_id)): Path<(String, Uuid)>,
 ) -> Result<Json<RollbackResponse>, AppErrorResponse> {
-    info!(guild_id = %guild_id, plan_id = %plan_id, "rollback requested");
+    info!("rollback requested");
 
     let pool = required_pool(&state)?;
     let plan = load_plan(pool, plan_id).await.map_err(AppErrorResponse)?;
@@ -546,31 +543,26 @@ pub struct AuditSummary {
 ///
 /// Generates a plan automatically from an audit report.
 /// Can optionally run a fresh audit or use provided options.
-#[instrument(skip(state), name = "http.generate_plan")]
+#[instrument(skip_all, name = "http.generate_plan")]
 pub async fn generate_plan(
     State(state): State<AppState>,
     Path(guild_id): Path<String>,
     Json(body): Json<GeneratePlanRequest>,
 ) -> Result<(StatusCode, Json<GeneratePlanResponse>), AppErrorResponse> {
-    info!(
-        guild_id = %guild_id,
-        run_audit = body.run_audit,
-        mode = ?body.mode,
-        "generating plan from audit"
-    );
+    info!("generating plan from audit");
 
     // Determine generation options
-    let options = match body.mode.as_deref() {
-        Some("conservative") => GenerationOptions::conservative(),
-        Some("aggressive") => GenerationOptions::aggressive(),
-        Some("critical_only") => GenerationOptions::critical_only(),
+    let (mode, options) = match body.mode.as_deref() {
+        Some("conservative") => ("conservative", GenerationOptions::conservative()),
+        Some("aggressive") => ("aggressive", GenerationOptions::aggressive()),
+        Some("critical_only") => ("critical_only", GenerationOptions::critical_only()),
         _ => {
             let mut opts = GenerationOptions::default();
             // Apply min_severity if provided
             if let Some(severity_str) = &body.min_severity {
                 opts.min_severity = parse_severity(severity_str)?;
             }
-            opts
+            ("default", opts)
         }
     };
 
@@ -609,7 +601,6 @@ pub async fn generate_plan(
     let validation = validate_plan(&plan);
 
     info!(
-        plan_id = %plan.id,
         actions = plan.actions.len(),
         valid = validation.valid,
         "plan generated"
@@ -628,7 +619,7 @@ pub async fn generate_plan(
         "plan_id": plan.id.to_string(),
         "actions_generated": plan.actions.len(),
         "valid": validation.valid,
-        "mode": body.mode.unwrap_or_else(|| "default".to_string()),
+        "mode": mode,
     });
 
     if let Some(ref summary) = audit_summary {
@@ -676,8 +667,8 @@ async fn log_audit(
 ) {
     let audit_log = AuditLog::new(guild_id, action, status).with_metadata(metadata);
     let repo = AuditLogRepository::new(pool.clone());
-    if let Err(e) = repo.create(&audit_log).await {
-        error!(error = %e, "failed to create audit log");
+    if repo.create(&audit_log).await.is_err() {
+        error!("failed to create audit log");
     }
 }
 
@@ -697,7 +688,7 @@ pub struct AskPlanResponse {
 /// POST /guilds/{guild_id}/plans/ask
 ///
 /// Converts a natural language request into a plan using the AI.
-#[instrument(skip(state), name = "http.ask_plan")]
+#[instrument(skip_all, name = "http.ask_plan")]
 pub async fn ask_plan(
     State(state): State<AppState>,
     Path(guild_id): Path<String>,
@@ -709,7 +700,7 @@ pub async fn ask_plan(
         )));
     }
 
-    info!(guild_id = %guild_id, prompt = %body.prompt, "generating plan from prompt");
+    info!("generating plan from prompt");
 
     let structure = state
         .discord
@@ -741,7 +732,6 @@ pub async fn ask_plan(
         },
         json!({
             "plan_id": plan.id.to_string(),
-            "prompt": body.prompt,
             "actions_generated": plan.actions.len(),
             "valid": validation.valid,
             "source": "ask",

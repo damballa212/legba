@@ -100,7 +100,7 @@ fn validate_tool_matches_intent(decision: &ParsedAgentDecision) -> AppResult<()>
     Ok(())
 }
 
-#[instrument(skip(config, structure), fields(guild_id = %structure.guild_id))]
+#[instrument(skip_all)]
 pub async fn decide_agent_action(
     message: &str,
     structure: &GuildStructure,
@@ -131,7 +131,7 @@ pub async fn decide_agent_action(
     });
 
     let url = format!("{}/chat/completions", config.ai_base_url);
-    debug!(model = %config.ai_model, "calling agent router model");
+    debug!("calling agent router model");
 
     let response = Client::new()
         .post(&url)
@@ -155,11 +155,7 @@ pub async fn decide_agent_action(
         .ok_or_else(|| AppError::Discord("empty agent router response".to_owned()))?;
 
     let decision = parse_agent_decision(content)?;
-    info!(
-        intent = ?decision.intent,
-        confidence = decision.confidence,
-        "agent decision parsed"
-    );
+    info!("agent decision parsed");
     Ok(decision)
 }
 

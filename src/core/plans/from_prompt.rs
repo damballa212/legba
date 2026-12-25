@@ -12,7 +12,7 @@ use crate::core::{
 };
 
 /// Generate a plan from a natural language prompt using the LLM.
-#[instrument(skip(structure, config), fields(guild_id = %structure.guild_id))]
+#[instrument(skip_all)]
 pub async fn generate_plan_from_prompt(
     prompt: &str,
     structure: &GuildStructure,
@@ -31,7 +31,7 @@ pub async fn generate_plan_from_prompt(
         .expose_secret()
         .to_owned();
 
-    info!(prompt = %prompt, "generating plan from natural language prompt");
+    info!("generating plan from natural language prompt");
 
     let system = build_system_prompt(structure);
     let user = format!("Request: {prompt}");
@@ -47,7 +47,7 @@ pub async fn generate_plan_from_prompt(
         "response_format": {"type": "json_object"}
     });
 
-    debug!(model = %config.ai_model, "calling LLM for prompt-based plan");
+    debug!("calling LLM for prompt-based plan");
 
     let url = format!("{}/chat/completions", config.ai_base_url);
     let response = Client::new()

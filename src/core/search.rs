@@ -17,6 +17,7 @@ pub async fn tavily_search(api_key: &str, query: &str) -> Option<String> {
     });
 
     let response = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()
         .ok()?
@@ -25,16 +26,14 @@ pub async fn tavily_search(api_key: &str, query: &str) -> Option<String> {
         .json(&payload)
         .send()
         .await
-        .map_err(|e| {
-            warn!(error = %e, "Tavily request failed");
-            e
+        .inspect_err(|_| {
+            warn!("Tavily request failed");
         })
         .ok()?;
 
     if !response.status().is_success() {
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        warn!(status = %status, body = %body, "Tavily error");
+        warn!(status = %status, "Tavily error");
         return None;
     }
 
@@ -42,7 +41,7 @@ pub async fn tavily_search(api_key: &str, query: &str) -> Option<String> {
         .json()
         .await
         .map_err(|e| {
-            warn!(error = %e, "Tavily JSON parse failed");
+            warn!("Tavily JSON parse failed");
             AppError::Discord(e.to_string())
         })
         .ok()?;

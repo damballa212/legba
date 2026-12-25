@@ -19,7 +19,7 @@ use crate::{
         },
         safety::{AuditReport, audit_guild_structure},
     },
-    interfaces::http::guilds::AppErrorResponse,
+    interfaces::http::AppErrorResponse,
 };
 
 #[derive(Debug, Deserialize)]

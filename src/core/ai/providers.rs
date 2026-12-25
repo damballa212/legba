@@ -41,7 +41,7 @@ impl OpenAiClient {
     }
 
     /// Analyze audit findings with AI
-    #[instrument(skip(self, request), fields(analysis_type = ?request.analysis_type))]
+    #[instrument(skip_all)]
     pub async fn analyze(&self, request: &AiAnalysisRequest) -> AppResult<AiAnalysisResponse> {
         info!("sending request to AI API");
 
@@ -64,7 +64,7 @@ impl OpenAiClient {
             "temperature": request.temperature.unwrap_or(0.7),
         });
 
-        debug!(model = %self.model, base_url = %self.base_url, "making AI API request");
+        debug!("making AI API request");
 
         let url = format!("{}/chat/completions", self.base_url);
         let response = self

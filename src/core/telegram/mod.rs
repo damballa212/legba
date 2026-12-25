@@ -15,14 +15,14 @@ pub const TELEGRAM_WEBHOOK_SECRET_HEADER: &str = "x-telegram-bot-api-secret-toke
 /// (`core/discord.rs`-adjacent `message_handler.rs`) rather than parsing
 /// Telegram's `entities` field, for the same reason: simple and predictable.
 fn contains_mention(text: &str, username: &str) -> bool {
-    text.to_lowercase()
-        .contains(&format!("@{}", username.to_lowercase()))
+    text.to_ascii_lowercase()
+        .contains(&format!("@{}", username.to_ascii_lowercase()))
 }
 
 /// Remove every case-insensitive occurrence of `@username` from `text`.
 fn strip_mention(text: &str, username: &str) -> String {
-    let needle = format!("@{}", username.to_lowercase());
-    let haystack_lower = text.to_lowercase();
+    let needle = format!("@{}", username.to_ascii_lowercase());
+    let haystack_lower = text.to_ascii_lowercase();
     let mut result = String::with_capacity(text.len());
     let mut last_end = 0;
     let mut search_start = 0;

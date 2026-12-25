@@ -173,3 +173,15 @@ fn send_message_payload_replies_silently_to_original_message() {
     assert_eq!(value["disable_notification"], true);
     assert_eq!(value["reply_parameters"]["message_id"], 77);
 }
+
+#[test]
+fn same_message_id_in_different_chats_keeps_context_and_replies_separate() {
+    use legba::core::telegram::telegram_context_id;
+
+    assert_ne!(telegram_context_id(-42), telegram_context_id(42));
+    for chat_id in [-42, 42] {
+        let payload = TelegramSendMessageRequest::translation_reply(chat_id, 77, "hola");
+        assert_eq!(payload.chat_id, chat_id);
+        assert_eq!(payload.reply_parameters.message_id, 77);
+    }
+}

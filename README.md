@@ -2,9 +2,11 @@
 
 Quip helps people who speak different languages follow the same conversation in Discord and Telegram. It translates eligible messages automatically using a language pair saved in PostgreSQL.
 
-- **Discord** translates in enabled server channels. For text, Quip attempts to delete the original and post a translation embed. Voice translations appear as replies.
+- **Discord** translates in enabled server channels. Quip replies to the source message with one or more embeds and keeps the original.
 - **Telegram** replies to messages in allowed chats and keeps the originals. Each chat uses one language pair. See the [Telegram guide](docs/telegram-implementation.md).
 - **Optional features** include voice transcription, synthesized speech, bilingual answers to bot mentions and web search for those answers. Availability depends on the configured providers.
+
+**Translation history is off by default.** Quip still sends content to configured providers and records translation metadata. Review [data sharing, retention and rollback](docs/privacy.md) before enabling AI or upgrading an existing database.
 
 One Rust process serves HTTP and optionally runs the Discord Gateway. The platforms share translation and chat logic. Discord server administration stays on Discord.
 
@@ -34,26 +36,41 @@ Use [the environment template](.env.example) as a starting point. [AppConfig](sr
 
 | Feature | Settings |
 | --- | --- |
-| Text translation and mention answers | Set `AI_ENABLED=true` and configure `OPENAI_API_KEY`, `AI_BASE_URL` and `AI_MODEL` for a compatible provider. |
-| Provider overrides | Translation and mention answers use `TRANSLATION_API_KEY`, `TRANSLATION_BASE_URL` and `TRANSLATION_MODEL` in preference to the shared settings. |
-| Optional retries | Set a model for each additional provider using `TRANSLATION_FALLBACK_MODEL` or `TRANSLATION_FALLBACK2_MODEL`. Configure the corresponding `_BASE_URL` and `_API_KEY` as needed. |
-| Voice | Transcription can use the translation provider or separate `WHISPER_API_KEY`, `WHISPER_BASE_URL` and `WHISPER_MODEL` settings. Synthesized voice replies require speech support and `ffmpeg` for OGG conversion. |
-| Web search | Set `TAVILY_API_KEY` to add search context to mention answers. |
+| Translation and bilingual answers | Set `AI_ENABLED=true`. Set `AI_BASE_URL`, `AI_MODEL` and `OPENAI_API_KEY` together. The default endpoint is OpenRouter. Use a key issued for the selected endpoint. |
+| Translation and chat overrides | `TRANSLATION_BASE_URL`, `TRANSLATION_MODEL` and `TRANSLATION_API_KEY` override the shared settings. |
+| Optional retries | Set `TRANSLATION_FALLBACK_MODEL` or `TRANSLATION_FALLBACK2_MODEL` with the corresponding `_BASE_URL` and `_API_KEY`. Both URLs default to `AI_BASE_URL`. Leave models unset to disable retries through other providers. |
+| Voice | See [voice requirements](#voice-requirements) for transcription and optional speech synthesis. |
+| Web search | Setting `TAVILY_API_KEY` sends bilingual chat questions to Tavily, including bot mentions. |
+| Translation history | `HISTORY_ENABLED=false` and `RETENTION_DAYS=7` by default. The [retention sweep](docs/privacy.md#retention-and-purge) also runs with history off. |
 | Telegram | Configure the [webhook and chat access](docs/telegram-implementation.md#setup) independently of the Discord Gateway. |
 
-Remove unused model and base URL assignments from the template when relying on defaults. An empty value can override the inherited setting.
+Blank provider settings use defaults. Keys can be inherited only within the same origin (scheme, host and effective port). Set a dedicated key for each different origin. Check [provider routing](docs/privacy.md#provider-routing) before sharing any content.
+
+Protect the HTTP routes under `/guilds` with `API_ADMIN_TOKEN` via a bearer token or `X-API-Key`. Keep the API private. Only the Telegram webhook needs public ingress for Telegram.
+
+## Voice requirements
+
+Enable text translation and make `ffmpeg` available on the process PATH, even for transcription alone. Quip accepts up to **10 MiB and 300 seconds** per input. It decodes Ogg/Opus, WebM, WAV, MP3, FLAC or MP4/M4A audio to mono 16 kHz WAV. Discord downloads require HTTPS attachment URLs under `/attachments/` on `cdn.discordapp.com` or `media.discordapp.net`.
+
+- Transcription requires an endpoint supporting `/audio/transcriptions`. Configure `WHISPER_BASE_URL`, `WHISPER_API_KEY` and `WHISPER_MODEL` (default `whisper-1`).
+- Synthesized replies require `/audio/speech` with PCM output and Ogg/Opus encoding. Configure `TTS_BASE_URL`, `TTS_API_KEY` and `TTS_MODEL` (default `tts-1`). Each service needs its own explicit base URL to opt in. It can reuse the translation key only on the same origin. Leave both URLs empty to disable voice.
+- Discord and Telegram send the transcript and translation as text before attempting speech. Failed synthesis leaves that text in place.
 
 ## Discord commands
 
 Set a valid `DISCORD_BOT_TOKEN`, enable **Message Content Intent** in the Discord Developer Portal and set `DISCORD_GATEWAY_ENABLED=true` (the default). Enable the text provider above for translation.
 
+Grant View Channel, Read Message History, Send Messages and Embed Links where needed. Allow Send Messages in Threads for threads and Attach Files and Send Voice Messages for voice replies. Translation needs neither Manage Messages nor Administrator on the bot. Server owners and members with Administrator can change settings.
+
+The Gateway ignores bots and direct messages. Automatic translation uses a one-second cooldown per sender per server. Long translations split into embed descriptions of up to 4,096 UTF-16 units. Bot mentions can trigger bilingual answers even in channels with translation disabled. Restrict the bot's channel access accordingly.
+
 | Command | Effect | Who can use it |
 | --- | --- | --- |
 | `!aiadmin translation activate es ja` | Enable Spanish and Japanese in this channel. These are also the defaults when both codes are omitted. | Server admins |
-| `!aiadmin translation status` | List enabled channels and languages across the server. | Server members |
+| `!aiadmin translation status` | Show this channel's translation status and configured languages. | Server members |
 | `!aiadmin translation deactivate` | Disable translation in this channel. | Server admins |
 
-To target another channel, insert a Discord channel mention immediately after `activate` or `deactivate`. For example, `!aiadmin translation activate <#123456789> es ja ru` adds Russian as an extra language. Replace the example mention with the actual channel.
+Run commands in the channel you want to inspect or change. A leading channel mention may confirm the current channel. Quip rejects mentions of other channels. To add Russian as an extra language, use `!aiadmin translation activate es ja ru`.
 
 Spanish aliases are `traduccion` or `traducción` with `activar`, `estado` or `desactivar`. Command replies are in Spanish.
 
@@ -71,7 +88,7 @@ Quip is the product name. Keep these existing identifiers stable for their consu
 
 ## Verification
 
-Use stable Rust with rustfmt and Clippy, Python 3.10+, cargo-audit 0.23.0 and an empty **disposable** PostgreSQL database. Supply `TEST_DATABASE_URL` in the shell. Tests run migrations and write sample data. They never fall back to the application's `DATABASE_URL`.
+Use stable Rust with rustfmt and Clippy, Python 3.10+, cargo-audit 0.23.0, FFmpeg with libopus and an empty **disposable** PostgreSQL database. Supply `TEST_DATABASE_URL` in the shell. Tests run migrations and write sample data. They never fall back to the application's `DATABASE_URL`.
 
 Run [`./verify.sh`](./verify.sh) for formatting, compilation, strict Clippy, PR checklist tests, the Rust suite and [dependency review](docs/dependency-review.md). CI uses the same script with an ephemeral PostgreSQL 17 service. The three live provider tests remain opt-in and require dedicated credentials.
 

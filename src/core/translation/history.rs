@@ -13,13 +13,23 @@ pub struct HistoryEntry {
 #[derive(Debug, Clone)]
 pub struct Speaker {
     pub user_id: String,
-    pub display_name: String,
     pub lang: String,
 }
 
 /// Fetch the most recent conversation pairs for a channel.
 /// Returns up to RECENT_PAIRS entries ordered oldest→newest.
 pub async fn get_history(pool: &PgPool, channel_id: &str) -> AppResult<Vec<HistoryEntry>> {
+    recent_history(pool, channel_id, None).await
+}
+
+pub(super) async fn recent_history(
+    pool: &PgPool,
+    channel_id: &str,
+    days: Option<u32>,
+) -> AppResult<Vec<HistoryEntry>> {
+    if channel_id.trim().is_empty() {
+        return Ok(vec![]);
+    }
     let rows = sqlx::query(
         r#"
         SELECT user_msg, bot_msg
@@ -27,6 +37,7 @@ pub async fn get_history(pool: &PgPool, channel_id: &str) -> AppResult<Vec<Histo
             SELECT user_msg, bot_msg, id
             FROM translation_history
             WHERE channel_id = $1
+            AND ($3::float8 IS NULL OR created_at >= now() - $3 * interval '1 day')
             ORDER BY id DESC
             LIMIT $2
         ) sub
@@ -35,6 +46,7 @@ pub async fn get_history(pool: &PgPool, channel_id: &str) -> AppResult<Vec<Histo
     )
     .bind(channel_id)
     .bind(RECENT_PAIRS)
+    .bind(days.map(f64::from))
     .fetch_all(pool)
     .await?;
 
@@ -54,6 +66,9 @@ pub async fn push_history(
     user_msg: &str,
     bot_msg: &str,
 ) -> AppResult<()> {
+    if channel_id.trim().is_empty() {
+        return Ok(());
+    }
     sqlx::query(
         "INSERT INTO translation_history (channel_id, user_msg, bot_msg) VALUES ($1, $2, $3)",
     )
@@ -84,50 +99,84 @@ pub async fn push_history(
     Ok(())
 }
 
-/// Return known speakers for a channel (their stable/home language).
+/// Return a bounded sample for inspection. Translation only needs the sender's language.
 pub async fn get_speakers(pool: &PgPool, channel_id: &str) -> AppResult<Vec<Speaker>> {
-    let rows = sqlx::query_as::<_, (String, Option<String>, String)>(
-        "SELECT user_id, display_name, lang FROM translation_speakers WHERE channel_id = $1 ORDER BY seen_at ASC",
-    )
-    .bind(channel_id)
-    .fetch_all(pool)
-    .await?;
-
+    if channel_id.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT user_id, lang FROM translation_speakers WHERE channel_id = $1 ORDER BY seen_at DESC LIMIT 100",
+    ).bind(channel_id).fetch_all(pool).await?;
     Ok(rows
         .into_iter()
-        .map(|(user_id, display_name, lang)| Speaker {
-            user_id,
-            display_name: display_name.unwrap_or_default(),
-            lang,
-        })
+        .map(|(user_id, lang)| Speaker { user_id, lang })
         .collect())
 }
 
-/// Record a speaker's stable/home language.
-///
-/// Existing speaker language is intentionally preserved: language-exchange users
-/// often write or speak in the language they are practicing.
+pub(super) async fn sender_language(
+    pool: &PgPool,
+    channel_id: &str,
+    user_id: &str,
+    days: u32,
+) -> AppResult<Option<String>> {
+    if channel_id.trim().is_empty() || user_id.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT lang FROM translation_speakers
+        WHERE channel_id = $1 AND user_id = $2
+        AND seen_at >= now() - $3::float8 * interval '1 day' LIMIT 1",
+    )
+    .bind(channel_id)
+    .bind(user_id)
+    .bind(f64::from(days))
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Keep a stable language while the speaker is active.
 pub async fn update_speaker(
     pool: &PgPool,
     channel_id: &str,
     user_id: &str,
-    display_name: &str,
     lang: &str,
+    days: u32,
 ) -> AppResult<()> {
+    if channel_id.trim().is_empty() || user_id.trim().is_empty() {
+        return Ok(());
+    }
     sqlx::query(
         r#"
-        INSERT INTO translation_speakers (channel_id, user_id, display_name, lang, seen_at)
-        VALUES ($1, $2, $3, $4, now())
+        INSERT INTO translation_speakers (channel_id, user_id, lang, seen_at)
+        VALUES ($1, $2, $3, now())
         ON CONFLICT (channel_id, user_id)
-        DO UPDATE SET display_name = EXCLUDED.display_name, seen_at = now()
+        DO UPDATE SET display_name = NULL, seen_at = now(),
+            lang = CASE WHEN translation_speakers.seen_at < now() - $4::float8 * interval '1 day'
+                        THEN EXCLUDED.lang ELSE translation_speakers.lang END
         "#,
     )
     .bind(channel_id)
     .bind(user_id)
-    .bind(display_name)
     .bind(lang)
+    .bind(f64::from(days))
     .execute(pool)
     .await?;
+    Ok(())
+}
 
+/// Apply the same cutoff to all translation records, including legacy rows.
+pub async fn purge_expired(pool: &PgPool, days: u32) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
+    for statement in [
+        "DELETE FROM translation_history WHERE created_at < now() - $1::float8 * interval '1 day'",
+        "DELETE FROM translation_speakers WHERE seen_at < now() - $1::float8 * interval '1 day'",
+        "DELETE FROM translation_events WHERE created_at < now() - $1::float8 * interval '1 day'",
+    ] {
+        sqlx::query(statement)
+            .bind(f64::from(days))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     Ok(())
 }

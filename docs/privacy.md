@@ -1,0 +1,49 @@
+# Translation privacy
+
+**History is off by default.** With AI enabled, current messages still leave Quip for processing. Tell participants which services receive their text and voice, who can see replies and how long records are kept. Review each provider's retention, training, regional processing and deletion terms for the account and model you use. Quip cannot enforce those terms.
+
+## Provider routing
+
+| Recipient | Data sent and controls |
+| --- | --- |
+| Discord and Telegram | Originals stay on the platform. Replies can contain translated text, transcripts, generated speech, author information and bilingual questions and answers. Anyone with access to the conversation may see them. Limit channel permissions and [Telegram chat access](telegram-implementation.md#setup). |
+| Primary text provider | Receives the message or transcript, language instructions and, when enabled, recent translation pairs and a sender language hint. Bilingual chat sends the question and any search context. The default AI endpoint is OpenRouter, which can route requests to an upstream model provider. Review both policies. |
+| Alternative text providers | Up to two configured fallbacks can receive the same prompt after a failed attempt. This includes history or search context when present. Leave fallback models unset to keep requests on the primary route. |
+| Transcription provider | Receives decoded WAV audio and model settings. The text provider then receives the transcript. The voice path uses the configured Whisper endpoint without a second transcription provider. |
+| Speech provider | Receives translated text, model and voice settings to generate speech. Leave `TTS_BASE_URL` empty to disable synthesis. |
+| Tavily | Receives the question when `TAVILY_API_KEY` is set. Search results may then go to the text providers. Leave the key unset to disable search. |
+
+Use HTTPS and keep secrets out of URLs, logs and source control. [Provider settings](../src/core/config.rs) accept HTTP or HTTPS base URLs without embedded credentials, query strings or fragments. Explicit keys take precedence. Inheritance requires an identical scheme, host and effective port. Different paths on that origin can share a key.
+
+- Translation can inherit the shared AI key. Fallbacks check the shared AI key first, then the translation key. A missing primary key prevents translation and chat. A fallback without a matching key is skipped.
+- Transcription and speech require explicit service URLs. Leave `WHISPER_BASE_URL` empty to disable transcription. Each service can inherit a key only from translation. For a different origin, provide the corresponding `WHISPER_API_KEY` or `TTS_API_KEY` to use that service.
+- The [text client](../src/core/translation/providers.rs) uses native Gemini requests for `gemini-` models on the HTTPS Google Generative Language endpoint at the root, `/v1` or `/v1beta`. Other routes use the configured chat completions endpoint. A model name alone does not change the destination.
+
+## Local records
+
+| PostgreSQL table | New records |
+| --- | --- |
+| `translation_events` | With or without history, Quip can record a conversation key, platform, source type, languages, model, outcome, latency, event ID and timestamp. New events omit message content, user and message IDs, display names and raw errors. Conversation keys can still identify a chat. |
+| `translation_history` | With `HISTORY_ENABLED=true`, accepted source text or transcripts and their translations are stored together. Quip prunes to eight pairs per conversation after writes and includes up to five recent pairs in a prompt. |
+| `translation_speakers` | With history enabled, Quip can store a sender ID, language and last-seen time per conversation. New writes omit display names. |
+
+History is shared across participants in a conversation. Discord and HTTP API keys are scoped separately by platform, guild and channel. Telegram uses the chat ID. An API translation without a usable channel ID skips all three tables. Restrict access to the admin API because callers supply conversation identifiers.
+
+The translation tables do not store audio. Operational logs can contain identifiers, timing and provider diagnostics. Restrict access and set separate retention for logs, backups, chat settings and administrative audit records.
+
+## Retention and purge
+
+`RETENTION_DAYS` defaults to **7** and accepts integers from **1 to 365**. Invalid values prevent startup. History reads exclude expired records. The [server](../src/main.rs) schedules a [transactional purge](../src/core/translation/history.rs) immediately after startup migrations and hourly thereafter, even with history disabled. It removes history and events by `created_at` and speakers by `seen_at`. Downtime or failed sweeps can delay deletion. Check for `conversation retention sweep failed` and verify expired row counts after recovery.
+
+The [privacy migration](../migrations/202612250001_translation_privacy.sql) leaves existing data in place. Older events may contain text and identities. Turning history off stops context reads and writes. Unexpired rows can become available again if history is re-enabled.
+
+For an immediate manual purge, pause writers and have an authorized database operator confirm the database, scope and backup policy. In one transaction, count matching rows in all three tables, delete only the intended rows by `channel_id` and verify the counts before committing. Roll back on any mismatch. Use the stored keys, including any legacy identifiers. Current keys are `telegram:<chat>`, `discord:<guild byte length>:<guild>:<channel>` and `api:<guild byte length>:<guild>:<channel>`. There is no user-level filter for history pairs. A conversation purge affects all participants.
+
+Handle copies on platforms, with providers and in backups separately. Purging Quip's tables does not retract replies or erase those copies.
+
+## Rollback
+
+Before upgrading or shortening retention, review the cutoff and preserve a protected recovery point under your backup policy. The first sweep can delete old records immediately.
+
+- To stop saving context, set `HISTORY_ENABLED=false` and restart Quip. To stop translation and bilingual AI requests, set `AI_ENABLED=false` and restart. Restore the previous valid retention setting to change future sweeps. Increasing it cannot recover deleted rows.
+- For a binary rollback, pause writes and test the previous release against an isolated, compatible database copy. The migration allows null event input and speaker names. Restoring the old constraints can fail on newer rows. Use a compatible pre-upgrade snapshot if necessary, reconcile later writes and respect prior erasure requests before resuming traffic. Older code may resume storing content.

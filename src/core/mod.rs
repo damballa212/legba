@@ -1,9 +1,11 @@
 pub mod agent;
 pub mod ai;
+pub mod audio;
 pub mod audit;
 pub mod auth;
 pub mod chat;
 pub mod config;
+pub mod conversation;
 pub mod db;
 pub mod discord;
 pub mod errors;

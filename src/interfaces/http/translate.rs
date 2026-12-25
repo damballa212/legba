@@ -40,10 +40,10 @@ pub struct TranslateResponse {
 }
 
 /// POST /guilds/{guild_id}/translate
-#[instrument(skip(state), name = "http.translate")]
+#[instrument(skip(state, body), name = "http.translate")]
 pub async fn translate(
     State(state): State<AppState>,
-    Path(_guild_id): Path<String>,
+    Path(guild_id): Path<String>,
     Json(body): Json<TranslateRequest>,
 ) -> Result<(StatusCode, Json<TranslateResponse>), AppErrorResponse> {
     let text = body.text.trim().to_owned();
@@ -61,11 +61,11 @@ pub async fn translate(
         lang_a,
         lang_b,
         extra_langs,
-        channel_id: body.channel_id.as_deref().unwrap_or("unknown").to_owned(),
+        channel_id: crate::core::conversation::api(&guild_id, body.channel_id.as_deref()),
         user_id: body.user_id.clone(),
         display_name: body.username.clone(),
         message_id: None,
-        platform: TranslationPlatform::Discord,
+        platform: TranslationPlatform::Api,
         source_type: TranslationSourceType::Text,
         db_context_timeout: None,
     };

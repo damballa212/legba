@@ -3,7 +3,6 @@
 //! routing. Everything unrelated to those (audit/plan/logs/agent, live voice)
 //! is intentionally not ported — see the project decision note.
 
-use reqwest::Client;
 use serde_json::json;
 use tracing::warn;
 use twilight_model::{channel::Message, user::User};
@@ -11,7 +10,7 @@ use twilight_model::{channel::Message, user::User};
 use crate::{
     core::{
         chat::{answer_bilingual, answer_term, lang_flag, question_term},
-        discord::{actions::DeleteMessageError, channel_config},
+        discord::channel_config,
         errors::AppResult,
         translation::{TranslationPlatform, TranslationRequest, TranslationSourceType, service},
     },
@@ -76,21 +75,21 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
         && (trimmed_content.contains(&format!("<@{bot_id}>"))
             || trimmed_content.contains(&format!("<@!{bot_id}>")))
     {
-        handle_mention(runtime, msg, &channel_id_str).await;
+        handle_mention(runtime, msg, &channel_id_str, &guild_id_str).await;
         return Ok(());
     }
 
     let Some(pool) = runtime.state.db.as_ref() else {
         return Ok(());
     };
-    let Ok(Some(config)) = channel_config::get(pool, &channel_id_str).await else {
+    let Ok(Some(config)) = channel_config::get(pool, &channel_id_str, &guild_id_str).await else {
         return Ok(()); // channel not configured, or lookup failed
     };
     if !config.translation_enabled {
         return Ok(());
     }
 
-    if runtime.is_on_cooldown(msg.author.id).await {
+    if runtime.is_on_cooldown((guild_id, msg.author.id)).await {
         return Ok(());
     }
 
@@ -121,7 +120,7 @@ async fn handle_text_message(
         lang_a: config.lang_a.clone(),
         lang_b: config.lang_b.clone(),
         extra_langs: config.extra_langs.clone(),
-        channel_id: channel_id_str.to_owned(),
+        channel_id: crate::core::conversation::discord(&config.guild_id, &config.channel_id),
         user_id: Some(msg.author.id.to_string()),
         display_name: Some(display_name.to_owned()),
         message_id: Some(msg.id.to_string()),
@@ -134,52 +133,15 @@ async fn handle_text_message(
         match service::translate(&runtime.state.config, runtime.state.db.as_ref(), &req).await {
             Ok(result) if !result.translated.is_empty() => result,
             Ok(_) => return,
-            Err(error) => {
-                warn!(error = %error, channel = channel_id_str, "discord text translation failed");
+            Err(_) => {
+                warn!(channel = channel_id_str, "discord text translation failed");
                 return;
             }
         };
 
-    let embed = translation_embed(
-        display_name,
-        avatar_url(&msg.author),
-        &msg.content,
-        &result.source_lang,
-        &result.translated,
-        &result.target_lang,
-        "",
-    );
-
-    // Preserve the reply chain: if the original message was itself a reply,
-    // the translated embed replies to the same target message.
-    let reply_to = msg
-        .reference
-        .as_ref()
-        .and_then(|r| r.message_id)
-        .map(|id| id.to_string())
-        .unwrap_or_else(|| msg.id.to_string());
-
-    match runtime
-        .state
-        .discord
-        .delete_message(channel_id_str, &msg.id.to_string())
-        .await
-    {
-        Ok(()) => {
-            send_embed(runtime, channel_id_str, embed, Some(&reply_to)).await;
-        }
-        Err(DeleteMessageError::Forbidden) => {
-            // No MANAGE_MESSAGES: post the translation alongside the original.
-            send_embed(runtime, channel_id_str, embed, Some(&msg.id.to_string())).await;
-        }
-        Err(DeleteMessageError::NotFound) => {
-            // Already gone (e.g. author deleted it themselves); nothing to post.
-        }
-        Err(DeleteMessageError::Other(error)) => {
-            warn!(error = %error, channel = channel_id_str, "failed to delete original message");
-            send_embed(runtime, channel_id_str, embed, Some(&msg.id.to_string())).await;
-        }
-    }
+    // Reply to the source itself, even inside threads and nested replies.
+    let body = format!("{} {}", lang_flag(&result.target_lang), result.translated);
+    send_translation(runtime, msg, display_name, &body).await;
 }
 
 async fn handle_voice_message(
@@ -189,6 +151,9 @@ async fn handle_voice_message(
     channel_id_str: &str,
     display_name: &str,
 ) {
+    if !runtime.state.config.ai_enabled {
+        return;
+    }
     let Some(attachment) = msg.attachments.iter().find(|a| {
         a.content_type
             .as_deref()
@@ -207,13 +172,11 @@ async fn handle_voice_message(
     let whisper_base_url = whisper_base_url.to_owned();
     let whisper_model = whisper_model.to_owned();
 
-    let audio_bytes = match Client::new().get(&attachment.url).send().await {
-        Ok(resp) => match resp.bytes().await {
-            Ok(bytes) if !bytes.is_empty() => bytes,
-            _ => return,
-        },
-        Err(error) => {
-            warn!(error = %error, "failed to download voice attachment");
+    let audio_bytes = match crate::core::audio::download_discord(&attachment.url).await {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        Ok(_) => return,
+        Err(_) => {
+            warn!("failed to download voice attachment");
             return;
         }
     };
@@ -231,8 +194,8 @@ async fn handle_voice_message(
     {
         Ok(t) if !t.is_empty() => t,
         Ok(_) => return,
-        Err(error) => {
-            warn!(error = %error, "whisper transcription failed");
+        Err(_) => {
+            warn!("whisper transcription failed");
             return;
         }
     };
@@ -242,7 +205,7 @@ async fn handle_voice_message(
         lang_a: config.lang_a.clone(),
         lang_b: config.lang_b.clone(),
         extra_langs: config.extra_langs.clone(),
-        channel_id: channel_id_str.to_owned(),
+        channel_id: crate::core::conversation::discord(&config.guild_id, &config.channel_id),
         user_id: Some(msg.author.id.to_string()),
         display_name: Some(display_name.to_owned()),
         message_id: Some(msg.id.to_string()),
@@ -255,53 +218,42 @@ async fn handle_voice_message(
         match service::translate(&runtime.state.config, runtime.state.db.as_ref(), &req).await {
             Ok(result) if !result.translated.is_empty() => result,
             Ok(_) => return,
-            Err(error) => {
-                warn!(error = %error, channel = channel_id_str, "discord voice translation failed");
+            Err(_) => {
+                warn!(channel = channel_id_str, "discord voice translation failed");
                 return;
             }
         };
 
-    let embed = translation_embed(
-        display_name,
-        avatar_url(&msg.author),
-        &transcript,
-        &result.source_lang,
-        &result.translated,
-        &result.target_lang,
-        "🎙️ ",
+    let body = format!(
+        "🎙️ {} {transcript}\n\n{} {}",
+        lang_flag(&result.source_lang),
+        lang_flag(&result.target_lang),
+        result.translated
     );
-    send_embed(runtime, channel_id_str, embed, Some(&msg.id.to_string())).await;
+    if !send_translation(runtime, msg, display_name, &body).await {
+        return;
+    }
 
-    // Best-effort: also post a synthesized voice reply, matching the existing
-    // /guilds/{id}/transcribe HTTP behavior. Failure here doesn't affect the
-    // text reply already sent above. TTS stays on the translation provider
-    // (not the dedicated whisper one) — no OpenAI-compatible /audio/speech
-    // equivalent is configured for the fallback provider yet.
-    let Some(tts_api_key) = runtime
-        .state
-        .config
-        .translation_api_key
-        .as_ref()
-        .or(runtime.state.config.openai_api_key.as_ref())
-        .map(|k| k.expose_secret().to_owned())
-    else {
+    // Speech is optional and never replaces the transcript.
+    let Some((key, url, model)) = runtime.state.config.tts_credentials() else {
         return;
     };
+    let model = model.to_owned();
+    let tts_api_key = key.expose_secret().to_owned();
+    let base_url = url.to_owned();
     let bot_token = runtime
         .state
         .config
         .discord_bot_token
         .expose_secret()
         .to_owned();
-    let base_url = runtime.state.config.translation_base_url.clone();
-    let translated = result.translated.clone();
-    let target_lang = result.target_lang.clone();
+    let translated = result.translated;
+    let target_lang = result.target_lang;
     let channel_id = channel_id_str.to_owned();
     let message_id = msg.id.to_string();
     tokio::spawn(async move {
-        if let Err(error) = tts_and_post(
-            &tts_api_key,
-            &base_url,
+        if tts_and_post(
+            (&tts_api_key, &base_url, &model),
             &bot_token,
             &translated,
             &target_lang,
@@ -309,13 +261,19 @@ async fn handle_voice_message(
             Some(&message_id),
         )
         .await
+        .is_err()
         {
-            warn!(error = %error, channel = %channel_id, "TTS voice reply failed");
+            warn!(channel = %channel_id, "TTS voice reply failed");
         }
     });
 }
 
-async fn handle_mention(runtime: &GatewayRuntime, msg: &Message, channel_id_str: &str) {
+async fn handle_mention(
+    runtime: &GatewayRuntime,
+    msg: &Message,
+    channel_id_str: &str,
+    guild_id: &str,
+) {
     let question = strip_mentions(&msg.content);
     if question.trim().is_empty() {
         return;
@@ -324,7 +282,7 @@ async fn handle_mention(runtime: &GatewayRuntime, msg: &Message, channel_id_str:
     // Use the channel's configured languages if translation is set up there,
     // otherwise fall back to the same defaults RedBot used.
     let (lang_a, lang_b) = match runtime.state.db.as_ref() {
-        Some(pool) => match channel_config::get(pool, channel_id_str).await {
+        Some(pool) => match channel_config::get(pool, channel_id_str, guild_id).await {
             Ok(Some(c)) if c.translation_enabled => (c.lang_a, c.lang_b),
             _ => ("es".to_owned(), "ja".to_owned()),
         },
@@ -334,8 +292,8 @@ async fn handle_mention(runtime: &GatewayRuntime, msg: &Message, channel_id_str:
     let response = match answer_bilingual(&runtime.state.config, &question, &lang_a, &lang_b).await
     {
         Ok(response) => response,
-        Err(error) => {
-            warn!(error = %error, "discord mention chat failed");
+        Err(_) => {
+            warn!("discord mention chat failed");
             return;
         }
     };
@@ -346,7 +304,9 @@ async fn handle_mention(runtime: &GatewayRuntime, msg: &Message, channel_id_str:
         .clone()
         .unwrap_or_else(|| msg.author.name.clone());
     let embed = mention_embed(&lang_a, &lang_b, &response, &display_name);
-    send_embed(runtime, channel_id_str, embed, Some(&msg.id.to_string())).await;
+    if send_embed(runtime, msg, embed).await.is_err() {
+        warn!(channel = channel_id_str, "failed to send mention reply");
+    }
 }
 
 /// Two-field embed matching RedBot's `_handle_mention`: a "❓ Question" field
@@ -363,21 +323,30 @@ fn mention_embed(
     let question_label = format!("❓ {} · {}", question_term(lang_a), question_term(lang_b));
     let answer_label = format!("💬 {} · {}", answer_term(lang_a), answer_term(lang_b));
 
+    // Two 511-unit lines plus a newline fit in one 1024-unit field.
+    let bilingual = |a: &str, b: &str| {
+        format!(
+            "{}\n{}",
+            limited(&format!("{flag_a} {a}"), 511),
+            limited(&format!("{flag_b} {b}"), 511)
+        )
+    };
+
     json!({
         "color": 0x5865F2,
         "fields": [
             {
-                "name": question_label,
-                "value": format!("{flag_a} {}\n{flag_b} {}", response.question_a, response.question_b),
+                "name": limited(&question_label, 256),
+                "value": bilingual(&response.question_a, &response.question_b),
                 "inline": false,
             },
             {
-                "name": answer_label,
-                "value": format!("{flag_a} {}\n{flag_b} {}", response.answer_a, response.answer_b),
+                "name": limited(&answer_label, 256),
+                "value": bilingual(&response.answer_a, &response.answer_b),
                 "inline": false,
             },
         ],
-        "footer": { "text": format!("🤖 IA · {display_name}") },
+        "footer": { "text": limited(&format!("🤖 IA · {display_name}"), 2048) },
     })
 }
 
@@ -412,45 +381,75 @@ fn avatar_url(user: &User) -> Option<String> {
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn translation_embed(
-    author_name: &str,
-    author_icon_url: Option<String>,
-    original: &str,
-    source_lang: &str,
-    translated: &str,
-    target_lang: &str,
-    prefix: &str,
-) -> serde_json::Value {
-    let mut author = json!({ "name": author_name });
-    if let Some(icon) = author_icon_url {
+// Discord measures text limits in UTF-16 code units. Split only between scalars.
+fn prefix(text: &str, limit: usize) -> &str {
+    let mut units = 0;
+    for (index, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > limit {
+            return &text[..index];
+        }
+    }
+    text
+}
+
+fn limited(text: &str, limit: usize) -> String {
+    if prefix(text, limit).len() == text.len() {
+        text.to_owned()
+    } else {
+        format!("{}…", prefix(text, limit - 1))
+    }
+}
+
+// One embed per reply keeps description + author below the 6000-unit total.
+async fn deliver_parts<F: Future<Output = AppResult<()>>>(
+    mut body: &str,
+    author: serde_json::Value,
+    mut post: impl FnMut(serde_json::Value) -> F,
+) -> AppResult<()> {
+    while !body.is_empty() {
+        let part = prefix(body, 4096);
+        if !part.trim().is_empty() {
+            post(json!({"description": part, "author": author, "color": 0x5865F2})).await?;
+        }
+        body = &body[part.len()..];
+    }
+    Ok(())
+}
+
+async fn send_translation(
+    runtime: &GatewayRuntime,
+    msg: &Message,
+    display_name: &str,
+    body: &str,
+) -> bool {
+    let mut author = json!({ "name": limited(display_name, 256) });
+    if let Some(icon) = avatar_url(&msg.author) {
         author["icon_url"] = json!(icon);
     }
-    json!({
-        "description": format!(
-            "{prefix}{} {original}\n\n{} {translated}",
-            lang_flag(source_lang),
-            lang_flag(target_lang),
-        ),
-        "author": author,
-        "color": 0x5865F2,
-    })
+    let result = deliver_parts(body, author, |embed| send_embed(runtime, msg, embed)).await;
+    if result.is_err() {
+        warn!(channel = %msg.channel_id, "failed to send translation reply");
+    }
+    result.is_ok()
 }
 
 async fn send_embed(
     runtime: &GatewayRuntime,
-    channel_id: &str,
+    msg: &Message,
     embed: serde_json::Value,
-    reply_to: Option<&str>,
-) {
-    if let Err(error) = runtime
+) -> AppResult<()> {
+    runtime
         .state
         .discord
-        .create_message(channel_id, None, &[embed], reply_to)
-        .await
-    {
-        warn!(error = %error, channel = channel_id, "failed to send translated message");
-    }
+        .create_message(
+            &msg.channel_id.to_string(),
+            None,
+            &[embed],
+            Some(&msg.id.to_string()),
+        )
+        .await?;
+    Ok(())
 }
 
 async fn send_reply(
@@ -459,13 +458,14 @@ async fn send_reply(
     content: &str,
     reply_to: Option<&str>,
 ) {
-    if let Err(error) = runtime
+    if runtime
         .state
         .discord
-        .create_message(channel_id, Some(content), &[], reply_to)
+        .create_message(channel_id, Some(&limited(content, 2000)), &[], reply_to)
         .await
+        .is_err()
     {
-        warn!(error = %error, channel = channel_id, "failed to send command reply");
+        warn!(channel = channel_id, "failed to send command reply");
     }
 }
 
@@ -490,5 +490,78 @@ mod tests {
         for code in ["es", "ja", "ru", "ky", "en", "pt", "fr", "de", "zh", "ko"] {
             assert_ne!(lang_flag(code), "🌐");
         }
+    }
+
+    #[test]
+    fn limits_count_surrogate_pairs_and_reserve_the_ellipsis() {
+        for limit in [256, 1024, 2000, 2048, 4096] {
+            let exact = "🎙".repeat(limit / 2);
+            assert_eq!(limited(&exact, limit), exact);
+            let over = format!("{exact}x");
+            let clipped = limited(&over, limit);
+            assert!(clipped.ends_with('…'));
+            assert!(clipped.encode_utf16().count() <= limit);
+        }
+    }
+
+    #[tokio::test]
+    async fn long_replies_preserve_every_scalar_across_parts() {
+        let body = format!("{}{}", "a".repeat(4095), "🎙".repeat(3000));
+        let mut parts = Vec::new();
+        deliver_parts(&body, json!({"name":"Alice"}), |embed| {
+            let part = embed["description"].as_str().unwrap();
+            assert!(part.encode_utf16().count() <= 4096);
+            parts.push(part.to_owned());
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts.concat(), body);
+    }
+
+    #[tokio::test]
+    async fn delivery_stops_on_failure_without_retrying_or_sending_later_parts() {
+        for fail_at in [1, 2] {
+            let mut attempts = 0;
+            let result = deliver_parts(&"a".repeat(9000), json!({"name":"Alice"}), |_| {
+                attempts += 1;
+                std::future::ready(if attempts == fail_at {
+                    Err(crate::core::errors::AppError::Discord("send failed".into()))
+                } else {
+                    Ok(())
+                })
+            })
+            .await;
+            assert!(result.is_err());
+            assert_eq!(attempts, fail_at);
+        }
+    }
+
+    #[test]
+    fn mention_fields_keep_both_languages_within_embed_limits() {
+        let long = "😀".repeat(3000);
+        let response = crate::core::chat::ChatResponse {
+            question_a: long.clone(),
+            question_b: long.clone(),
+            answer_a: long.clone(),
+            answer_b: long.clone(),
+            model_used: String::new(),
+        };
+        let embed = mention_embed("es", "ja", &response, &long);
+        let mut total = embed["footer"]["text"]
+            .as_str()
+            .unwrap()
+            .encode_utf16()
+            .count();
+        assert!(total <= 2048);
+        for field in embed["fields"].as_array().unwrap() {
+            let value = field["value"].as_str().unwrap();
+            assert!(value.contains("🇪🇸") && value.contains("🇯🇵"));
+            assert!(value.encode_utf16().count() <= 1024);
+            total += value.encode_utf16().count()
+                + field["name"].as_str().unwrap().encode_utf16().count();
+        }
+        assert!(total <= 6000);
     }
 }

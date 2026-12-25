@@ -18,10 +18,10 @@ use crate::{
         chat::{ChatResponse, answer_bilingual, answer_term, lang_flag, question_term},
         errors::AppError,
         telegram::{
-            InboundTelegramContent, TELEGRAM_WEBHOOK_SECRET_HEADER, TelegramSendMessageRequest,
-            TelegramUpdate, chat_config, client::TelegramClient, extract_inbound_message,
-            format_compact_translation, is_chat_allowed, telegram_context_id,
-            verify_webhook_secret,
+            InboundTelegramContent, InboundTelegramMessage, TELEGRAM_WEBHOOK_SECRET_HEADER,
+            TelegramSendMessageRequest, TelegramUpdate, chat_config, client::TelegramClient,
+            extract_inbound_message, format_compact_translation, is_chat_allowed,
+            telegram_context_id, verify_webhook_secret,
         },
         translation::{
             TranslationPlatform, TranslationSourceType,
@@ -51,6 +51,36 @@ async fn resolve_langs(state: &AppState, chat_id: i64) -> (String, String) {
             commands::DEFAULT_LANG_B.to_owned(),
         ),
     }
+}
+
+const MAX_REPLY_UNITS: usize = 4096;
+
+fn reply(chat_id: i64, message_id: i64, mut text: String) -> TelegramSendMessageRequest {
+    let mut units = 0;
+    let mut cut = 0;
+    for (index, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > MAX_REPLY_UNITS {
+            text.truncate(cut);
+            text.push('…');
+            break;
+        }
+        if units < MAX_REPLY_UNITS {
+            cut = index + ch.len_utf8();
+        }
+    }
+    TelegramSendMessageRequest::translation_reply(chat_id, message_id, text)
+}
+
+async fn deliver_voice_reply(
+    written: impl Future<Output = Result<(), AppError>>,
+    voice: impl Future<Output = Result<(), AppError>>,
+) -> Result<(), AppError> {
+    written.await?;
+    if voice.await.is_err() {
+        warn!("Telegram voice unavailable after written reply");
+    }
+    Ok(())
 }
 
 pub async fn telegram_webhook(
@@ -98,8 +128,8 @@ pub async fn telegram_webhook(
     }
 
     tokio::spawn(async move {
-        if let Err(error) = process_inbound_message(state, inbound).await {
-            warn!(error = %error, "Telegram message processing failed");
+        if process_inbound_message(state, inbound).await.is_err() {
+            warn!("Telegram message processing failed");
         }
     });
 
@@ -108,7 +138,7 @@ pub async fn telegram_webhook(
 
 async fn process_inbound_message(
     state: AppState,
-    inbound: crate::core::telegram::models::InboundTelegramMessage,
+    inbound: InboundTelegramMessage,
 ) -> Result<(), AppError> {
     let started_at = Instant::now();
     info!(
@@ -131,36 +161,44 @@ async fn process_inbound_message(
     if let InboundTelegramContent::Text(text) = &inbound.content
         && let Some(rest) = text.trim().strip_prefix(COMMAND_PREFIX)
     {
-        let reply = match state.db.as_ref() {
-            Some(pool) => commands::dispatch(pool, inbound.chat_id, rest.trim()).await,
-            None => "❌ Base de datos no configurada.".to_owned(),
-        };
+        let command_reply = commands::dispatch(
+            state.db.as_ref(),
+            inbound.chat_id,
+            inbound.user_id,
+            &state.config.telegram_admin_user_ids,
+            rest.trim(),
+        )
+        .await;
         telegram
-            .send_message(TelegramSendMessageRequest::translation_reply(
-                inbound.chat_id,
-                inbound.message_id,
-                reply,
-            ))
+            .send_message(reply(inbound.chat_id, inbound.message_id, command_reply))
             .await?;
         return Ok(());
     }
 
+    if !state.config.ai_enabled {
+        return Ok(());
+    }
     let (lang_a, lang_b) = resolve_langs(&state, inbound.chat_id).await;
 
+    let translate = |text: String, source_type| service::TranslationRequest {
+        text,
+        lang_a: lang_a.clone(),
+        lang_b: lang_b.clone(),
+        extra_langs: vec![],
+        channel_id: context_id.clone(),
+        user_id: Some(inbound.user_id.to_string()),
+        display_name: Some(inbound.display_name.clone()),
+        message_id: Some(inbound.message_id.to_string()),
+        platform: TranslationPlatform::Telegram,
+        source_type,
+        db_context_timeout: Some(TELEGRAM_DB_CONTEXT_TIMEOUT),
+    };
     match inbound.content {
         InboundTelegramContent::Text(text) => {
-            let result = translate_text_for_telegram(
-                &state,
-                &context_id,
-                &text,
-                inbound.user_id,
-                &inbound.display_name,
-                &lang_a,
-                &lang_b,
-            )
-            .await?;
+            let req = translate(text, TranslationSourceType::Text);
+            let result = service::translate(&state.config, state.db.as_ref(), &req).await?;
             telegram
-                .send_message(TelegramSendMessageRequest::translation_reply(
+                .send_message(reply(
                     inbound.chat_id,
                     inbound.message_id,
                     format_compact_translation(&result.target_lang, &result.translated),
@@ -174,6 +212,9 @@ async fn process_inbound_message(
             );
         }
         InboundTelegramContent::Voice { file_id, mime_type } => {
+            if state.config.whisper_credentials().is_none() {
+                return Ok(());
+            }
             let voice_started_at = Instant::now();
             let audio = telegram.download_file_by_id(&file_id).await?;
             info!(
@@ -184,35 +225,24 @@ async fn process_inbound_message(
                 "Telegram voice downloaded"
             );
             let transcript = transcribe_telegram_audio(&state, &audio, mime_type).await?;
-            let result = translate_text_for_telegram(
-                &state,
-                &context_id,
-                &transcript,
-                inbound.user_id,
-                &inbound.display_name,
-                &lang_a,
-                &lang_b,
-            )
-            .await?;
+            let req = translate(transcript.clone(), TranslationSourceType::Voice);
+            let result = service::translate(&state.config, state.db.as_ref(), &req).await?;
             let text_reply = format!(
                 "🎙️ {}\n{}",
                 transcript,
                 format_compact_translation(&result.target_lang, &result.translated)
             );
-            telegram
-                .send_message(TelegramSendMessageRequest::translation_reply(
-                    inbound.chat_id,
-                    inbound.message_id,
-                    text_reply,
-                ))
-                .await?;
-
-            if let Ok((ogg, _waveform, duration)) = translated_voice(&state, &result).await {
-                let duration_secs = duration.ceil().max(1.0) as i64;
-                telegram
-                    .send_voice_reply(inbound.chat_id, inbound.message_id, ogg, duration_secs)
-                    .await?;
-            }
+            deliver_voice_reply(
+                telegram.send_message(reply(inbound.chat_id, inbound.message_id, text_reply)),
+                async {
+                    let (ogg, _, duration) = translated_voice(&state, &result).await?;
+                    let duration_secs = duration.ceil().max(1.0) as i64;
+                    telegram
+                        .send_voice_reply(inbound.chat_id, inbound.message_id, ogg, duration_secs)
+                        .await
+                },
+            )
+            .await?;
             info!(
                 chat_id = inbound.chat_id,
                 message_id = inbound.message_id,
@@ -224,11 +254,7 @@ async fn process_inbound_message(
             let response = answer_bilingual(&state.config, &question, &lang_a, &lang_b).await?;
             let text_reply = mention_reply_text(&lang_a, &lang_b, &response, &inbound.display_name);
             telegram
-                .send_message(TelegramSendMessageRequest::translation_reply(
-                    inbound.chat_id,
-                    inbound.message_id,
-                    text_reply,
-                ))
+                .send_message(reply(inbound.chat_id, inbound.message_id, text_reply))
                 .await?;
             info!(
                 chat_id = inbound.chat_id,
@@ -240,32 +266,6 @@ async fn process_inbound_message(
     }
 
     Ok(())
-}
-
-async fn translate_text_for_telegram(
-    state: &AppState,
-    context_id: &str,
-    text: &str,
-    user_id: i64,
-    display_name: &str,
-    lang_a: &str,
-    lang_b: &str,
-) -> Result<TranslationResult, AppError> {
-    let req = service::TranslationRequest {
-        text: text.to_owned(),
-        lang_a: lang_a.to_owned(),
-        lang_b: lang_b.to_owned(),
-        extra_langs: vec![],
-        channel_id: context_id.to_owned(),
-        user_id: Some(user_id.to_string()),
-        display_name: Some(display_name.to_owned()),
-        message_id: None,
-        platform: TranslationPlatform::Telegram,
-        source_type: TranslationSourceType::Text,
-        db_context_timeout: Some(TELEGRAM_DB_CONTEXT_TIMEOUT),
-    };
-
-    service::translate(&state.config, state.db.as_ref(), &req).await
 }
 
 /// Plain-text equivalent of RedBot's two-field mention embed: a labeled
@@ -327,20 +327,70 @@ async fn translated_voice(
     state: &AppState,
     result: &TranslationResult,
 ) -> Result<(Vec<u8>, Vec<u8>, f32), AppError> {
-    let api_key = state
+    let (key, url, model) = state
         .config
-        .translation_api_key
-        .as_ref()
-        .or(state.config.openai_api_key.as_ref())
-        .ok_or_else(|| AppError::Config("No API key configured for TTS".to_owned()))?
-        .expose_secret()
-        .to_owned();
-
+        .tts_credentials()
+        .ok_or_else(|| AppError::Config("TTS unavailable".into()))?;
     text_to_ogg_voice(
-        &api_key,
-        &state.config.translation_base_url,
+        (key.expose_secret(), url, model),
         &result.translated,
         &result.target_lang,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mentions_preserve_unicode_around_repeated_matches() {
+        let update: TelegramUpdate = serde_json::from_value(json!({
+            "update_id": 1,
+            "message": {
+                "message_id": 2,
+                "from": {"id": 7, "is_bot": false, "first_name": "Demo"},
+                "chat": {"id": -42, "type": "group"},
+                "text": "İ🙂@QuipBot世界@QUIPBOT🚀"
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            extract_inbound_message(&update, Some("QuipBot"))
+                .unwrap()
+                .content,
+            InboundTelegramContent::Mention("İ🙂世界🚀".into())
+        );
+    }
+
+    #[test]
+    fn reply_reserves_space_for_ellipsis_only_on_overflow() {
+        let exact = "🙂".repeat(2048);
+        assert_eq!(reply(-42, 2, exact.clone()).text, exact);
+        let shortened = reply(-42, 2, format!("{exact}!"));
+        assert_eq!(shortened.text, format!("{}…", "🙂".repeat(2047)));
+        let prefix = "a".repeat(4095);
+        assert_eq!(
+            reply(42, 2, format!("{prefix}🙂")).text,
+            format!("{prefix}…")
+        );
+    }
+
+    #[tokio::test]
+    async fn written_reply_precedes_and_survives_tts_failure() {
+        let sent = std::cell::Cell::new(false);
+        let result = deliver_voice_reply(
+            async {
+                sent.set(true);
+                Ok(())
+            },
+            async {
+                assert!(sent.get());
+                Err(AppError::Config("TTS unavailable".into()))
+            },
+        )
+        .await;
+        assert!(sent.get());
+        assert!(result.is_ok());
+    }
 }

@@ -1,3 +1,4 @@
+use crate::core::audio;
 use axum::{
     Json,
     extract::{Path, State},
@@ -6,7 +7,6 @@ use axum::{
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::io::AsyncWriteExt;
 use tracing::{info, instrument, warn};
 
 use crate::{
@@ -46,10 +46,10 @@ pub struct TranscribeResponse {
 }
 
 /// POST /guilds/{guild_id}/transcribe
-#[instrument(skip(state), name = "http.transcribe")]
+#[instrument(skip(state, body), name = "http.transcribe")]
 pub async fn transcribe(
     State(state): State<AppState>,
-    Path(_guild_id): Path<String>,
+    Path(guild_id): Path<String>,
     Json(body): Json<TranscribeRequest>,
 ) -> Result<(StatusCode, Json<TranscribeResponse>), AppErrorResponse> {
     if !state.config.ai_enabled {
@@ -69,25 +69,11 @@ pub async fn transcribe(
     let (lang_a, lang_b, extra_langs) =
         validate_langs(&body.lang_a, &body.lang_b, &body.extra_langs).map_err(AppErrorResponse)?;
 
-    let channel_id = body
-        .channel_id
-        .clone()
-        .unwrap_or_else(|| "unknown".to_owned());
+    let channel_id = crate::core::conversation::api(&guild_id, body.channel_id.as_deref());
 
-    let audio_bytes = Client::new()
-        .get(&body.audio_url)
-        .send()
-        .await?
-        .bytes()
-        .await?;
+    let audio_bytes = audio::download_discord(&body.audio_url).await?;
 
-    if audio_bytes.is_empty() {
-        return Err(AppErrorResponse(AppError::Validation(
-            "Downloaded audio file is empty".to_owned(),
-        )));
-    }
-
-    info!(bytes = audio_bytes.len(), mime = %body.mime_type, "transcribing audio");
+    info!(bytes = audio_bytes.len(), "transcribing audio");
 
     let transcript = call_whisper(
         &api_key,
@@ -106,7 +92,7 @@ pub async fn transcribe(
         )));
     }
 
-    info!(transcript = %transcript, "whisper transcription complete");
+    info!("whisper transcription complete");
 
     let req = service::TranslationRequest {
         text: transcript.clone(),
@@ -117,7 +103,7 @@ pub async fn transcribe(
         user_id: body.user_id.clone(),
         display_name: body.username.clone(),
         message_id: body.message_id.clone(),
-        platform: TranslationPlatform::Discord,
+        platform: TranslationPlatform::Api,
         source_type: TranslationSourceType::Voice,
         db_context_timeout: None,
     };
@@ -136,33 +122,42 @@ pub async fn transcribe(
         source = %result.source_lang,
         target = %result.target_lang,
         model = %result.model_used,
-        "transcription+translation complete — spawning TTS task"
+        "transcription+translation complete"
     );
 
-    let bot_token = state.config.discord_bot_token.expose_secret().to_owned();
-    let tts_api_key = api_key;
-    let tts_base_url = state.config.translation_base_url.clone();
-    let translated_for_tts = result.translated.clone();
-    let target_lang_for_tts = result.target_lang.clone();
-    let channel_id_for_tts = channel_id;
-    let message_id_for_tts = body.message_id.clone();
-
-    tokio::spawn(async move {
-        match tts_and_post(
-            &tts_api_key,
-            &tts_base_url,
-            &bot_token,
-            &translated_for_tts,
-            &target_lang_for_tts,
-            &channel_id_for_tts,
-            message_id_for_tts.as_deref(),
-        )
-        .await
-        {
-            Ok(_) => info!(channel = %channel_id_for_tts, "TTS voice message posted"),
-            Err(e) => warn!(error = %e, "TTS background task failed"),
-        }
-    });
+    if let Some(destination) = body.channel_id.filter(|s| valid_id(s))
+        && valid_id(&guild_id)
+        && let Some((key, url, model)) = state.config.tts_credentials()
+    {
+        let credentials = (
+            key.expose_secret().to_owned(),
+            url.to_owned(),
+            model.to_owned(),
+        );
+        let text = result.translated.clone();
+        let lang = result.target_lang.clone();
+        tokio::spawn(async move {
+            let Ok(channels) = state.discord.get_channels(&guild_id).await else {
+                return;
+            };
+            if !channels.iter().any(|c| c.id == destination) {
+                return;
+            }
+            if tts_and_post(
+                (&credentials.0, &credentials.1, &credentials.2),
+                state.config.discord_bot_token.expose_secret(),
+                &text,
+                &lang,
+                &destination,
+                body.message_id.as_deref(),
+            )
+            .await
+            .is_err()
+            {
+                warn!("TTS background task failed");
+            }
+        });
+    }
 
     Ok((
         StatusCode::OK,
@@ -177,6 +172,11 @@ pub async fn transcribe(
 
 // ── Whisper transcription ────────────────────────────────────────────────────
 
+fn valid_id(id: &str) -> bool {
+    id.parse::<u64>()
+        .is_ok_and(|n| n != 0 && n.to_string() == id)
+}
+
 pub(crate) async fn call_whisper(
     api_key: &str,
     base_url: &str,
@@ -185,20 +185,10 @@ pub(crate) async fn call_whisper(
     mime_type: &str,
     lang_hint: Option<&str>,
 ) -> Result<String, AppError> {
-    let ext = match mime_type {
-        "audio/ogg" => "ogg",
-        "audio/webm" => "webm",
-        "audio/wav" | "audio/x-wav" => "wav",
-        "audio/mp3" | "audio/mpeg" => "mp3",
-        "audio/flac" => "flac",
-        "audio/mp4" | "audio/m4a" => "m4a",
-        _ => "ogg",
-    };
-
-    let part = reqwest::multipart::Part::bytes(audio.to_vec())
-        .file_name(format!("audio.{ext}"))
-        .mime_str(mime_type)
-        .map_err(|e| AppError::Discord(format!("MIME error: {e}")))?;
+    let wav = audio::speech_input(audio, mime_type).await?;
+    let part = reqwest::multipart::Part::bytes(wav)
+        .file_name("audio.wav")
+        .mime_str("audio/wav")?;
 
     let mut form = reqwest::multipart::Form::new()
         .text("model", model.to_owned())
@@ -212,6 +202,7 @@ pub(crate) async fn call_whisper(
     let url = format!("{}/audio/transcriptions", base_url.trim_end_matches('/'));
 
     let resp = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| AppError::Discord(e.to_string()))?
@@ -224,25 +215,26 @@ pub(crate) async fn call_whisper(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(AppError::Discord(format!("Whisper API {status}: {body}")));
+        return Err(AppError::Discord(format!("Whisper API {status}")));
     }
 
-    Ok(resp.text().await?.trim().to_owned())
+    let bytes = audio::read_bounded(resp, 128 * 1024).await?;
+    std::str::from_utf8(&bytes)
+        .map(|t| t.trim().to_owned())
+        .map_err(|_| AppError::Discord("Invalid transcript".to_owned()))
 }
 
 // ── Background TTS pipeline ─────────────────────────────────────────────────
 
 pub(crate) async fn tts_and_post(
-    api_key: &str,
-    base_url: &str,
+    credentials: (&str, &str, &str),
     bot_token: &str,
     text: &str,
     target_lang: &str,
     channel_id: &str,
     reply_to_message_id: Option<&str>,
 ) -> Result<(), AppError> {
-    let (ogg, waveform, duration) = text_to_ogg_voice(api_key, base_url, text, target_lang).await?;
+    let (ogg, waveform, duration) = text_to_ogg_voice(credentials, text, target_lang).await?;
     post_voice_message(
         bot_token,
         channel_id,
@@ -255,23 +247,21 @@ pub(crate) async fn tts_and_post(
 }
 
 pub(crate) async fn text_to_ogg_voice(
-    api_key: &str,
-    base_url: &str,
+    credentials: (&str, &str, &str),
     text: &str,
     target_lang: &str,
 ) -> Result<(Vec<u8>, Vec<u8>, f32), AppError> {
-    let pcm = call_openai_tts(api_key, base_url, text, target_lang).await?;
+    let pcm = call_openai_tts(credentials, text, target_lang).await?;
     pcm_to_ogg_opus(&pcm, 24_000).await
 }
 
 async fn call_openai_tts(
-    api_key: &str,
-    base_url: &str,
+    (api_key, base_url, model): (&str, &str, &str),
     text: &str,
     target_lang: &str,
 ) -> Result<Vec<u8>, AppError> {
     let payload = json!({
-        "model": "tts-1",
+        "model": model,
         "input": text,
         "voice": tts_voice_for_lang(target_lang),
         "response_format": "pcm",
@@ -280,6 +270,7 @@ async fn call_openai_tts(
     let url = format!("{}/audio/speech", base_url.trim_end_matches('/'));
 
     let resp = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| AppError::Discord(e.to_string()))?
@@ -292,11 +283,10 @@ async fn call_openai_tts(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(AppError::Discord(format!("OpenAI TTS {status}: {body}")));
+        return Err(AppError::Discord(format!("OpenAI TTS {status}")));
     }
 
-    Ok(resp.bytes().await?.to_vec())
+    audio::read_bounded(resp, audio::MAX_BYTES).await
 }
 
 fn tts_voice_for_lang(lang: &str) -> &'static str {
@@ -346,7 +336,10 @@ async fn post_voice_message(
         .text("payload_json", payload.to_string())
         .part("files[0]", part);
 
-    let resp = Client::new()
+    let resp = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?
         .post(format!(
             "https://discord.com/api/v10/channels/{channel_id}/messages"
         ))
@@ -357,10 +350,7 @@ async fn post_voice_message(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(AppError::Discord(format!(
-            "Discord voice post {status}: {body}"
-        )));
+        return Err(AppError::Discord(format!("Discord voice post {status}")));
     }
 
     Ok(())
@@ -372,8 +362,9 @@ async fn pcm_to_ogg_opus(
     pcm: &[u8],
     sample_rate: u32,
 ) -> Result<(Vec<u8>, Vec<u8>, f32), AppError> {
-    let mut child = tokio::process::Command::new("ffmpeg")
-        .args([
+    let ogg = audio::convert(
+        pcm,
+        &[
             "-f",
             "s16le",
             "-ar",
@@ -390,34 +381,14 @@ async fn pcm_to_ogg_opus(
             "on",
             "-f",
             "ogg",
-            "pipe:1",
-        ])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| AppError::Discord(format!("ffmpeg spawn failed: {e}")))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(pcm)
-            .await
-            .map_err(|e| AppError::Discord(format!("ffmpeg stdin error: {e}")))?;
-    }
-
-    let out = child
-        .wait_with_output()
-        .await
-        .map_err(|e| AppError::Discord(format!("ffmpeg wait error: {e}")))?;
-
-    if !out.status.success() {
-        return Err(AppError::Discord("ffmpeg OGG conversion failed".to_owned()));
-    }
-
+        ],
+        audio::MAX_BYTES,
+    )
+    .await?;
     let waveform = compute_waveform(pcm, WAVEFORM_SAMPLES);
     let duration = pcm.len() as f32 / (sample_rate as f32 * 2.0);
 
-    Ok((out.stdout, waveform, duration))
+    Ok((ogg, waveform, duration))
 }
 
 fn compute_waveform(pcm: &[u8], n: usize) -> Vec<u8> {

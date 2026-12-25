@@ -33,6 +33,20 @@ impl PermissionCache {
         Self::default()
     }
 
+    pub fn clear(&self) {
+        self.guilds
+            .write()
+            .expect("permission cache lock poisoned")
+            .clear();
+    }
+
+    pub fn remove_guild(&self, guild_id: Id<GuildMarker>) {
+        self.guilds
+            .write()
+            .expect("permission cache lock poisoned")
+            .remove(&guild_id);
+    }
+
     pub fn set_guild(&self, guild_id: Id<GuildMarker>, owner_id: Id<UserMarker>, roles: &[Role]) {
         let permissions_by_role = roles
             .iter()
@@ -173,5 +187,26 @@ mod tests {
         cache.remove_role(guild_id, Id::new(10));
 
         assert!(!cache.is_admin(guild_id, Id::new(99), &[Id::new(10)]));
+    }
+
+    #[test]
+    fn ownership_and_role_changes_are_scoped_to_each_guild() {
+        let cache = PermissionCache::new();
+        let (a, b) = (Id::new(1), Id::new(2));
+        let (alice, bob) = (Id::new(3), Id::new(4));
+        let roles = [Id::new(10)];
+        cache.set_guild(a, alice, &[role(10, Permissions::ADMINISTRATOR)]);
+        cache.set_guild(b, bob, &[role(11, Permissions::ADMINISTRATOR)]);
+        assert!(cache.is_admin(a, bob, &roles));
+        assert!(!cache.is_admin(b, alice, &roles));
+        cache.upsert_role(a, &role(10, Permissions::MANAGE_MESSAGES));
+        assert!(!cache.is_admin(a, bob, &roles));
+        cache.set_guild(a, bob, &[]);
+        assert!(!cache.is_admin(a, alice, &[]));
+        cache.remove_guild(a);
+        assert!(!cache.is_admin(a, bob, &[]));
+        assert!(cache.is_admin(b, bob, &[]));
+        cache.clear();
+        assert!(!cache.is_admin(b, bob, &[]));
     }
 }
