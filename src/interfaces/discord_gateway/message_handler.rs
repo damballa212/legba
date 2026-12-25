@@ -11,11 +11,11 @@ use crate::{
     core::{
         chat::{answer_bilingual, answer_term, lang_flag, question_term},
         discord::channel_config,
-        errors::AppResult,
+        errors::{AppError, AppResult},
         translation::{TranslationPlatform, TranslationRequest, TranslationSourceType, service},
+        voice::{self, AudioInput},
     },
     interfaces::discord_gateway::GatewayRuntime,
-    interfaces::http::transcribe::{call_whisper, tts_and_post},
 };
 
 const COMMAND_PREFIX: &str = "!aiadmin";
@@ -108,15 +108,15 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
     Ok(())
 }
 
-async fn handle_text_message(
-    runtime: &GatewayRuntime,
+fn translation_request(
     msg: &Message,
     config: &channel_config::ChannelConfig,
-    channel_id_str: &str,
     display_name: &str,
-) {
-    let req = TranslationRequest {
-        text: msg.content.clone(),
+    text: String,
+    source_type: TranslationSourceType,
+) -> TranslationRequest {
+    TranslationRequest {
+        text,
         lang_a: config.lang_a.clone(),
         lang_b: config.lang_b.clone(),
         extra_langs: config.extra_langs.clone(),
@@ -125,10 +125,25 @@ async fn handle_text_message(
         display_name: Some(display_name.to_owned()),
         message_id: Some(msg.id.to_string()),
         platform: TranslationPlatform::Discord,
-        source_type: TranslationSourceType::Text,
+        source_type,
         db_context_timeout: None,
-    };
+    }
+}
 
+async fn handle_text_message(
+    runtime: &GatewayRuntime,
+    msg: &Message,
+    config: &channel_config::ChannelConfig,
+    channel_id_str: &str,
+    display_name: &str,
+) {
+    let req = translation_request(
+        msg,
+        config,
+        display_name,
+        msg.content.clone(),
+        TranslationSourceType::Text,
+    );
     let result =
         match service::translate(&runtime.state.config, runtime.state.db.as_ref(), &req).await {
             Ok(result) if !result.translated.is_empty() => result,
@@ -162,67 +177,19 @@ async fn handle_voice_message(
         return;
     };
 
-    let Some((whisper_api_key, whisper_base_url, whisper_model)) =
-        runtime.state.config.whisper_credentials()
-    else {
-        warn!("no API key configured for voice transcription");
-        return;
-    };
-    let whisper_api_key = whisper_api_key.expose_secret().to_owned();
-    let whisper_base_url = whisper_base_url.to_owned();
-    let whisper_model = whisper_model.to_owned();
-
-    let audio_bytes = match crate::core::audio::download_discord(&attachment.url).await {
-        Ok(bytes) if !bytes.is_empty() => bytes,
-        Ok(_) => return,
-        Err(_) => {
-            warn!("failed to download voice attachment");
-            return;
-        }
-    };
-
     let mime_type = attachment.content_type.as_deref().unwrap_or("audio/ogg");
-    let transcript = match call_whisper(
-        &whisper_api_key,
-        &whisper_base_url,
-        &whisper_model,
-        &audio_bytes,
+    let Ok((transcript, result)) = voice::transcribe_and_translate(
+        &runtime.state.config,
+        runtime.state.db.as_ref(),
+        AudioInput::DiscordAttachment(&attachment.url),
         mime_type,
-        None,
+        |text, source| translation_request(msg, config, display_name, text, source),
     )
     .await
-    {
-        Ok(t) if !t.is_empty() => t,
-        Ok(_) => return,
-        Err(_) => {
-            warn!("whisper transcription failed");
-            return;
-        }
+    else {
+        warn!(channel = channel_id_str, "discord voice translation failed");
+        return;
     };
-
-    let req = TranslationRequest {
-        text: transcript.clone(),
-        lang_a: config.lang_a.clone(),
-        lang_b: config.lang_b.clone(),
-        extra_langs: config.extra_langs.clone(),
-        channel_id: crate::core::conversation::discord(&config.guild_id, &config.channel_id),
-        user_id: Some(msg.author.id.to_string()),
-        display_name: Some(display_name.to_owned()),
-        message_id: Some(msg.id.to_string()),
-        platform: TranslationPlatform::Discord,
-        source_type: TranslationSourceType::Voice,
-        db_context_timeout: None,
-    };
-
-    let result =
-        match service::translate(&runtime.state.config, runtime.state.db.as_ref(), &req).await {
-            Ok(result) if !result.translated.is_empty() => result,
-            Ok(_) => return,
-            Err(_) => {
-                warn!(channel = channel_id_str, "discord voice translation failed");
-                return;
-            }
-        };
 
     let body = format!(
         "🎙️ {} {transcript}\n\n{} {}",
@@ -235,33 +202,17 @@ async fn handle_voice_message(
     }
 
     // Speech is optional and never replaces the transcript.
-    let Some((key, url, model)) = runtime.state.config.tts_credentials() else {
+    let config = &runtime.state.config;
+    if config.discord_bot_token.is_none() || config.tts_credentials().is_none() {
         return;
-    };
-    let model = model.to_owned();
-    let tts_api_key = key.expose_secret().to_owned();
-    let base_url = url.to_owned();
-    let bot_token = runtime
-        .state
-        .config
-        .discord_bot_token
-        .expose_secret()
-        .to_owned();
-    let translated = result.translated;
-    let target_lang = result.target_lang;
+    }
+    let config = config.clone();
     let channel_id = channel_id_str.to_owned();
     let message_id = msg.id.to_string();
     tokio::spawn(async move {
-        if tts_and_post(
-            (&tts_api_key, &base_url, &model),
-            &bot_token,
-            &translated,
-            &target_lang,
-            &channel_id,
-            Some(&message_id),
-        )
-        .await
-        .is_err()
+        if voice::post_discord_reply(&config, &result, &channel_id, Some(&message_id))
+            .await
+            .is_err()
         {
             warn!(channel = %channel_id, "TTS voice reply failed");
         }
@@ -442,6 +393,8 @@ async fn send_embed(
     runtime
         .state
         .discord
+        .as_ref()
+        .ok_or_else(|| AppError::Config("Discord client unavailable".into()))?
         .create_message(
             &msg.channel_id.to_string(),
             None,
@@ -458,9 +411,10 @@ async fn send_reply(
     content: &str,
     reply_to: Option<&str>,
 ) {
-    if runtime
-        .state
-        .discord
+    let Some(discord) = runtime.state.discord.as_ref() else {
+        return;
+    };
+    if discord
         .create_message(channel_id, Some(&limited(content, 2000)), &[], reply_to)
         .await
         .is_err()

@@ -9,7 +9,7 @@ use axum::{
 use crate::{
     app::AppState,
     core::errors::{AppError, AppResult},
-    interfaces::http::guilds::AppErrorResponse,
+    interfaces::http::AppErrorResponse,
 };
 
 const X_API_KEY: &str = "x-api-key";
@@ -19,14 +19,19 @@ pub async fn require_admin_api_key(
     request: Request<Body>,
     next: Next,
 ) -> Result<Response, AppErrorResponse> {
-    verify_admin_headers(
-        request.headers(),
-        state.config.api_admin_token.expose_secret(),
-    )?;
+    let token = state
+        .config
+        .api_admin_token
+        .as_ref()
+        .ok_or_else(|| AppError::Unauthorized("API access disabled".to_owned()))?;
+    verify_admin_headers(request.headers(), token.expose_secret())?;
     Ok(next.run(request).await)
 }
 
 pub fn verify_admin_headers(headers: &HeaderMap, expected_token: &str) -> AppResult<()> {
+    if expected_token.trim().is_empty() {
+        return Err(AppError::Unauthorized("API access disabled".to_owned()));
+    }
     let bearer = headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())

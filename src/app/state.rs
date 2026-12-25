@@ -1,12 +1,16 @@
 use sqlx::{Pool, Postgres};
 
-use crate::core::{config::AppConfig, discord::DiscordClient};
+use crate::core::{
+    config::AppConfig,
+    discord::DiscordClient,
+    errors::{AppError, AppResult},
+};
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: AppConfig,
     pub db: Option<Pool<Postgres>>,
-    pub discord: DiscordClient,
+    pub discord: Option<DiscordClient>,
     /// The Telegram bot's own `@username`, fetched once at startup via `getMe`.
     /// `None` if Telegram isn't configured or the fetch failed — in that case
     /// `@mention` detection in Telegram group chats is simply disabled.
@@ -18,16 +22,32 @@ impl AppState {
         config: AppConfig,
         db: Pool<Postgres>,
         telegram_bot_username: Option<String>,
-    ) -> Self {
-        let discord = DiscordClient::new(config.discord_bot_token.expose_secret().to_owned())
-            .expect("validated Discord token");
+    ) -> AppResult<Self> {
+        Self::from_config(config, Some(db), telegram_bot_username)
+    }
 
-        Self {
+    fn from_config(
+        config: AppConfig,
+        db: Option<Pool<Postgres>>,
+        telegram_bot_username: Option<String>,
+    ) -> AppResult<Self> {
+        let discord = config
+            .discord_bot_token
+            .as_ref()
+            .map(|token| DiscordClient::new(token.expose_secret().to_owned()))
+            .transpose()?;
+        Ok(Self {
             config,
-            db: Some(db),
+            db,
             discord,
             telegram_bot_username,
-        }
+        })
+    }
+
+    pub fn discord_client(&self) -> AppResult<&DiscordClient> {
+        self.discord
+            .as_ref()
+            .ok_or_else(|| AppError::Config("Discord is not configured".to_owned()))
     }
 
     pub fn for_tests() -> Self {
@@ -39,18 +59,15 @@ impl AppState {
                 "postgres://postgres:postgres@localhost:5432/legba",
             ),
             ("DISCORD_BOT_TOKEN", "test-token"),
+            ("DISCORD_ADMIN_ENABLED", "true"),
             ("API_ADMIN_TOKEN", "test-admin-token"),
             ("RUST_LOG", "info"),
         ])
         .expect("test config is valid");
-        let discord = DiscordClient::new(config.discord_bot_token.expose_secret().to_owned())
-            .expect("test Discord token is valid");
+        Self::for_tests_with_config(config).expect("valid test state")
+    }
 
-        Self {
-            config,
-            db: None,
-            discord,
-            telegram_bot_username: None,
-        }
+    pub fn for_tests_with_config(config: AppConfig) -> AppResult<Self> {
+        Self::from_config(config, None, None)
     }
 }

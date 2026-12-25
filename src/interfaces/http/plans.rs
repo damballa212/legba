@@ -160,7 +160,7 @@ pub async fn dry_run(
     }
 
     let structure = state
-        .discord
+        .discord_client()?
         .get_guild_structure(&guild_id)
         .await
         .map_err(AppErrorResponse)?;
@@ -285,7 +285,7 @@ pub async fn apply_plan(
     }
 
     // Execute plan
-    let result = crate::core::plans::execute_plan(&plan, &state.discord)
+    let result = crate::core::plans::execute_plan(&plan, state.discord_client()?)
         .await
         .map_err(AppErrorResponse)?;
 
@@ -434,7 +434,7 @@ pub async fn rollback(
         plan_id,
         actions: rollback_actions,
     };
-    let result = rollback_plan(&guild_id, &rollback_data, &state.discord)
+    let result = rollback_plan(&guild_id, &rollback_data, state.discord_client()?)
         .await
         .map_err(AppErrorResponse)?;
 
@@ -570,7 +570,7 @@ pub async fn generate_plan(
     let (plan, audit_summary) = if body.run_audit {
         // Fetch guild structure
         let structure = state
-            .discord
+            .discord_client()?
             .get_guild_structure(&guild_id)
             .await
             .map_err(AppErrorResponse)?;
@@ -703,7 +703,7 @@ pub async fn ask_plan(
     info!("generating plan from prompt");
 
     let structure = state
-        .discord
+        .discord_client()?
         .get_guild_structure(&guild_id)
         .await
         .map_err(AppErrorResponse)?;

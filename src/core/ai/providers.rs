@@ -23,7 +23,7 @@ pub struct OpenAiClient {
 impl OpenAiClient {
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
-            client: Client::new(),
+            client: crate::core::transport::client().clone(),
             api_key: api_key.into(),
             model: "openai/gpt-4o-mini".to_string(),
             base_url: "https://openrouter.ai/api/v1".to_string(),

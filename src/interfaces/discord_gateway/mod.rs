@@ -111,7 +111,15 @@ impl GatewayRuntime {
 /// closed or fails. Intended to be raced against `axum::serve` in `main.rs`.
 pub async fn run(state: AppState) -> AppResult<()> {
     let intents = Intents::GUILDS | Intents::GUILD_MESSAGES | Intents::MESSAGE_CONTENT;
-    let token = state.config.discord_bot_token.expose_secret().to_owned();
+    let token = state
+        .config
+        .discord_bot_token
+        .as_ref()
+        .ok_or_else(|| {
+            crate::core::errors::AppError::Config("Discord gateway requires a bot token".into())
+        })?
+        .expose_secret()
+        .to_owned();
     let config = Config::new(token, intents);
     let mut shard = Shard::with_config(ShardId::ONE, config);
 

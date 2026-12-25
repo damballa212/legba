@@ -23,15 +23,10 @@ use crate::{
             extract_inbound_message, format_compact_translation, is_chat_allowed,
             telegram_context_id, verify_webhook_secret,
         },
-        translation::{
-            TranslationPlatform, TranslationSourceType,
-            service::{self, TranslationResult},
-        },
+        translation::{TranslationPlatform, TranslationSourceType, service},
+        voice::{self, AudioInput},
     },
-    interfaces::http::{
-        ai::AppErrorResponse,
-        transcribe::{call_whisper, text_to_ogg_voice},
-    },
+    interfaces::http::AppErrorResponse,
 };
 
 /// Resolve a chat's configured language pair, falling back to the original
@@ -224,9 +219,14 @@ async fn process_inbound_message(
                 bytes = audio.len(),
                 "Telegram voice downloaded"
             );
-            let transcript = transcribe_telegram_audio(&state, &audio, mime_type).await?;
-            let req = translate(transcript.clone(), TranslationSourceType::Voice);
-            let result = service::translate(&state.config, state.db.as_ref(), &req).await?;
+            let (transcript, result) = voice::transcribe_and_translate(
+                &state.config,
+                state.db.as_ref(),
+                AudioInput::Recording(audio),
+                mime_type.as_deref().unwrap_or("audio/ogg"),
+                translate,
+            )
+            .await?;
             let text_reply = format!(
                 "🎙️ {}\n{}",
                 transcript,
@@ -235,7 +235,8 @@ async fn process_inbound_message(
             deliver_voice_reply(
                 telegram.send_message(reply(inbound.chat_id, inbound.message_id, text_reply)),
                 async {
-                    let (ogg, _, duration) = translated_voice(&state, &result).await?;
+                    let (ogg, _, duration) =
+                        voice::translated_voice(&state.config, &result).await?;
                     let duration_secs = duration.ceil().max(1.0) as i64;
                     telegram
                         .send_voice_reply(inbound.chat_id, inbound.message_id, ogg, duration_secs)
@@ -302,43 +303,6 @@ fn telegram_update_age_secs(message_date: Option<i64>) -> Option<u64> {
     Some(now.saturating_sub(message_date as u64))
 }
 
-async fn transcribe_telegram_audio(
-    state: &AppState,
-    audio: &[u8],
-    mime_type: Option<String>,
-) -> Result<String, AppError> {
-    let (api_key, base_url, model) = state
-        .config
-        .whisper_credentials()
-        .ok_or_else(|| AppError::Config("No API key configured for transcription".to_owned()))?;
-
-    call_whisper(
-        api_key.expose_secret(),
-        base_url,
-        model,
-        audio,
-        mime_type.as_deref().unwrap_or("audio/ogg"),
-        None,
-    )
-    .await
-}
-
-async fn translated_voice(
-    state: &AppState,
-    result: &TranslationResult,
-) -> Result<(Vec<u8>, Vec<u8>, f32), AppError> {
-    let (key, url, model) = state
-        .config
-        .tts_credentials()
-        .ok_or_else(|| AppError::Config("TTS unavailable".into()))?;
-    text_to_ogg_voice(
-        (key.expose_secret(), url, model),
-        &result.translated,
-        &result.target_lang,
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,6 +342,28 @@ mod tests {
 
     #[tokio::test]
     async fn written_reply_precedes_and_survives_tts_failure() {
+        use crate::core::{config::AppConfig, translation::TranslationResult};
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/audio/speech"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let config = AppConfig::from_pairs([
+            ("DATABASE_URL", "postgres://localhost/unused"),
+            ("TTS_BASE_URL", server.uri().as_str()),
+            ("TTS_API_KEY", "mock"),
+        ])
+        .unwrap();
+        let translation = TranslationResult {
+            translated: "Hello".into(),
+            source_lang: "es".into(),
+            target_lang: "en".into(),
+            model_used: "mock".into(),
+            latency_ms: 1,
+        };
         let sent = std::cell::Cell::new(false);
         let result = deliver_voice_reply(
             async {
@@ -386,7 +372,9 @@ mod tests {
             },
             async {
                 assert!(sent.get());
-                Err(AppError::Config("TTS unavailable".into()))
+                voice::translated_voice(&config, &translation)
+                    .await
+                    .map(|_| ())
             },
         )
         .await;

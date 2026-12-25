@@ -15,7 +15,7 @@ use crate::{
             service::{self, validate_langs},
         },
     },
-    interfaces::http::ai::AppErrorResponse,
+    interfaces::http::AppErrorResponse,
 };
 
 #[derive(Debug, Deserialize)]

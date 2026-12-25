@@ -40,7 +40,9 @@ impl DiscordClient {
             })?,
         );
 
+        headers.get_mut(AUTHORIZATION).unwrap().set_sensitive(true);
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .default_headers(headers)
             .timeout(std::time::Duration::from_secs(30))
             .build()?;

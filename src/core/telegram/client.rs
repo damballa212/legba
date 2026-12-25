@@ -40,11 +40,7 @@ impl TelegramClient {
             ));
         }
 
-        let http = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .map_err(|e| AppError::Discord(format!("failed to build Telegram HTTP client: {e}")))?;
+        let http = crate::core::transport::client().clone();
 
         Ok(Self {
             http,

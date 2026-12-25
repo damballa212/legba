@@ -67,7 +67,7 @@ pub async fn run_agent(
     }
 
     let structure = state
-        .discord
+        .discord_client()?
         .get_guild_structure(&guild_id)
         .await
         .map_err(AppErrorResponse)?;
@@ -156,7 +156,7 @@ async fn answer_question(
         .expose_secret();
 
     let structure = state
-        .discord
+        .discord_client()?
         .get_guild_structure(guild_id)
         .await
         .map_err(AppErrorResponse)?;

@@ -7,26 +7,7 @@ use crate::core::{telegram::chat_config, translation::validation::normalize_supp
 pub const DEFAULT_LANG_A: &str = "es";
 pub const DEFAULT_LANG_B: &str = "ru";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Subcommand {
-    Activate,
-    Status,
-}
-
-fn normalize_root(token: &str) -> bool {
-    matches!(
-        token.to_lowercase().as_str(),
-        "traduccion" | "traducción" | "translation"
-    )
-}
-
-fn normalize_subcommand(token: &str) -> Option<Subcommand> {
-    match token.to_lowercase().as_str() {
-        "activar" | "activate" => Some(Subcommand::Activate),
-        "estado" | "status" => Some(Subcommand::Status),
-        _ => None,
-    }
-}
+use crate::core::commands::{Subcommand, normalize_root, normalize_subcommand};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
@@ -81,7 +62,7 @@ fn authorize(chat_id: i64, user_id: i64, admins: &[i64], rest: &str) -> Result<A
             return Err("Solo un administrador autorizado puede cambiar los idiomas.".to_owned());
         }
         Some(Subcommand::Activate) => {}
-        None => {
+        Some(Subcommand::Deactivate) | None => {
             return Err(
                 "❓ Subcomando desconocido. Usá `activar` o `estado` (o `activate`/`status`)."
                     .to_owned(),

@@ -1,19 +1,21 @@
-use std::{collections::HashMap, env, fmt, net::SocketAddr};
+use std::{
+    collections::HashMap,
+    env, fmt,
+    net::{IpAddr, SocketAddr},
+};
 use subtle::ConstantTimeEq;
 
 use crate::core::errors::{AppError, AppResult};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppConfig {
-    pub app_host: String,
+    pub app_host: IpAddr,
     pub app_port: u16,
     pub database_url: SecretString,
-    pub discord_bot_token: SecretString,
-    /// Whether to connect the native Discord Gateway client (message listener,
-    /// translation, `!aiadmin` commands). Defaults to true; set to false to run
-    /// only the HTTP surface (e.g. local dev without a Discord connection).
+    pub discord_bot_token: Option<SecretString>,
     pub discord_gateway_enabled: bool,
-    pub api_admin_token: SecretString,
+    pub discord_admin_enabled: bool,
+    pub api_admin_token: Option<SecretString>,
     pub rust_log: String,
     pub openai_api_key: Option<SecretString>,
     pub ai_enabled: bool,
@@ -40,9 +42,6 @@ pub struct AppConfig {
     pub translation_fallback2_model: Option<String>,
     pub translation_fallback2_base_url: String,
     pub translation_fallback2_api_key: Option<SecretString>,
-    /// OpenRouter model to use for audio transcription when Gemini rate-limits.
-    /// Defaults to "google/gemini-2.5-flash-preview-05-20" if not set.
-    pub transcription_fallback_model: String,
     pub tavily_api_key: Option<SecretString>,
     pub telegram_bot_token: Option<SecretString>,
     pub telegram_webhook_secret: Option<SecretString>,
@@ -55,7 +54,13 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn from_env() -> AppResult<Self> {
-        Self::from_pairs(env::vars())
+        let config = Self::from_pairs(env::vars())?;
+        if config.ai_enabled && config.translation_key().is_none() {
+            return Err(AppError::Config(
+                "AI_ENABLED requires a valid translation URL and a matching TRANSLATION_API_KEY or OPENAI_API_KEY".to_owned(),
+            ));
+        }
+        Ok(config)
     }
 
     pub fn from_pairs<I, K, V>(pairs: I) -> AppResult<Self>
@@ -69,34 +74,6 @@ impl AppConfig {
             .map(|(key, value)| (key.into(), value.into()))
             .collect();
 
-        let app_host = values
-            .get("APP_HOST")
-            .cloned()
-            .unwrap_or_else(|| "0.0.0.0".to_owned());
-        // Support Railway's injected PORT env var as fallback
-        let app_port = values
-            .get("APP_PORT")
-            .or_else(|| values.get("PORT"))
-            .map(|value| {
-                value
-                    .parse::<u16>()
-                    .map_err(|_| AppError::Config("APP_PORT must be a valid TCP port".to_owned()))
-            })
-            .transpose()?
-            .unwrap_or(8080);
-        let database_url = SecretString::new(required(&values, "DATABASE_URL")?);
-        let discord_bot_token = SecretString::new(required(&values, "DISCORD_BOT_TOKEN")?);
-        let discord_gateway_enabled = values
-            .get("DISCORD_GATEWAY_ENABLED")
-            .map(|v| v.to_lowercase() == "true")
-            .unwrap_or(true);
-        let api_admin_token = SecretString::new(required(&values, "API_ADMIN_TOKEN")?);
-        let rust_log = values
-            .get("RUST_LOG")
-            .cloned()
-            .unwrap_or_else(|| "info".to_owned());
-
-        // AI configuration (optional)
         let setting = |name: &str| {
             values
                 .get(name)
@@ -104,11 +81,49 @@ impl AppConfig {
                 .filter(|v| !v.is_empty())
                 .map(str::to_owned)
         };
+        let flag = |name: &str, default: bool| match values.get(name) {
+            None => Ok(default),
+            Some(v) if v.trim().eq_ignore_ascii_case("true") => Ok(true),
+            Some(v) if v.trim().eq_ignore_ascii_case("false") => Ok(false),
+            _ => Err(AppError::Config(format!("{name} must be true or false"))),
+        };
+        let host = values.get("APP_HOST").map_or("0.0.0.0", |v| v.trim());
+        let app_host = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            Some(ipv6) => ipv6.parse().map(IpAddr::V6),
+            None => host.parse::<IpAddr>(),
+        }
+        .map_err(|_| AppError::Config("APP_HOST must be an IPv4 or IPv6 address".to_owned()))?;
+        let port_key = if values.contains_key("APP_PORT") {
+            "APP_PORT"
+        } else {
+            "PORT"
+        };
+        let app_port = values
+            .get(port_key)
+            .map_or("8080", |v| v.trim())
+            .parse::<u16>()
+            .map_err(|_| AppError::Config(format!("{port_key} must be a valid TCP port")))?;
+        let database_url = setting("DATABASE_URL")
+            .map(SecretString::new)
+            .ok_or_else(|| AppError::Config("missing required config: DATABASE_URL".to_owned()))?;
+        let rust_log = setting("RUST_LOG").unwrap_or_else(|| "info".to_owned());
+        let discord_bot_token = setting("DISCORD_BOT_TOKEN").map(SecretString::new);
+        let discord_gateway_enabled = flag("DISCORD_GATEWAY_ENABLED", discord_bot_token.is_some())?;
+        let discord_admin_enabled = flag("DISCORD_ADMIN_ENABLED", false)?;
+        let api_admin_token = setting("API_ADMIN_TOKEN").map(SecretString::new);
+        if discord_gateway_enabled && discord_bot_token.is_none() {
+            return Err(AppError::Config(
+                "DISCORD_GATEWAY_ENABLED requires DISCORD_BOT_TOKEN".to_owned(),
+            ));
+        }
+        if discord_admin_enabled && (discord_bot_token.is_none() || api_admin_token.is_none()) {
+            return Err(AppError::Config(
+                "DISCORD_ADMIN_ENABLED requires DISCORD_BOT_TOKEN and API_ADMIN_TOKEN".to_owned(),
+            ));
+        }
+
         let openai_api_key = setting("OPENAI_API_KEY").map(SecretString::new);
-        let ai_enabled = values
-            .get("AI_ENABLED")
-            .map(|v| v.to_lowercase() == "true")
-            .unwrap_or(false);
+        let ai_enabled = flag("AI_ENABLED", false)?;
         let ai_model = setting("AI_MODEL").unwrap_or_else(|| "openai/gpt-4o-mini".to_owned());
         let ai_base_url =
             setting("AI_BASE_URL").unwrap_or_else(|| "https://openrouter.ai/api/v1".to_owned());
@@ -130,39 +145,22 @@ impl AppConfig {
             setting("TRANSLATION_FALLBACK2_BASE_URL").unwrap_or_else(|| ai_base_url.clone());
         let translation_fallback2_api_key =
             setting("TRANSLATION_FALLBACK2_API_KEY").map(SecretString::new);
-        let transcription_fallback_model = setting("TRANSCRIPTION_FALLBACK_MODEL")
-            .unwrap_or_else(|| "google/gemini-2.5-flash-preview-05-20".to_owned());
-        let tavily_api_key = values
-            .get("TAVILY_API_KEY")
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| SecretString::new(v.clone()));
-        let telegram_bot_token = values
-            .get("TELEGRAM_BOT_TOKEN")
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| SecretString::new(v.clone()));
-        let telegram_webhook_secret = values
-            .get("TELEGRAM_WEBHOOK_SECRET")
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| SecretString::new(v.clone()));
-        let telegram_allow_all_chats = values
-            .get("TELEGRAM_ALLOW_ALL_CHATS")
-            .map(|v| v.to_lowercase() == "true")
-            .unwrap_or(false);
+        let tavily_api_key = setting("TAVILY_API_KEY").map(SecretString::new);
+        let telegram_bot_token = setting("TELEGRAM_BOT_TOKEN").map(SecretString::new);
+        let telegram_webhook_secret = setting("TELEGRAM_WEBHOOK_SECRET").map(SecretString::new);
+        if telegram_bot_token.is_some() != telegram_webhook_secret.is_some() {
+            return Err(AppError::Config(
+                "Set TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET together".to_owned(),
+            ));
+        }
+        let telegram_allow_all_chats = flag("TELEGRAM_ALLOW_ALL_CHATS", false)?;
         let telegram_allowed_chat_ids = values
             .get("TELEGRAM_ALLOWED_CHAT_IDS")
             .map(|raw| parse_chat_ids(raw))
             .transpose()?
             .unwrap_or_default();
 
-        let history_enabled = match values
-            .get("HISTORY_ENABLED")
-            .map(|v| v.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("true") => true,
-            Some("false" | "") | None => false,
-            _ => return Err(AppError::Config("invalid HISTORY_ENABLED".to_owned())),
-        };
+        let history_enabled = flag("HISTORY_ENABLED", false)?;
         let retention_days = values
             .get("RETENTION_DAYS")
             .map(|v| v.trim())
@@ -189,6 +187,7 @@ impl AppConfig {
             database_url,
             discord_bot_token,
             discord_gateway_enabled,
+            discord_admin_enabled,
             api_admin_token,
             rust_log,
             openai_api_key,
@@ -210,7 +209,6 @@ impl AppConfig {
             translation_fallback2_model,
             translation_fallback2_base_url,
             translation_fallback2_api_key,
-            transcription_fallback_model,
             tavily_api_key,
             telegram_bot_token,
             telegram_webhook_secret,
@@ -275,9 +273,7 @@ impl AppConfig {
     }
 
     pub fn server_addr(&self) -> SocketAddr {
-        format!("{}:{}", self.app_host, self.app_port)
-            .parse()
-            .expect("AppConfig validation guarantees a valid socket address")
+        SocketAddr::new(self.app_host, self.app_port)
     }
 }
 
@@ -312,11 +308,8 @@ fn parse_chat_ids(raw: &str) -> AppResult<Vec<i64>> {
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .map(|part| {
-            part.parse::<i64>().map_err(|_| {
-                AppError::Config(format!(
-                    "TELEGRAM_ALLOWED_CHAT_IDS contains invalid chat id: {part}"
-                ))
-            })
+            part.parse::<i64>()
+                .map_err(|_| AppError::Config("invalid TELEGRAM_ALLOWED_CHAT_IDS".to_owned()))
         })
         .collect()
 }
@@ -346,30 +339,4 @@ impl fmt::Debug for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SecretString(REDACTED)")
     }
-}
-
-fn required(values: &HashMap<String, String>, key: &str) -> AppResult<String> {
-    values
-        .get(key)
-        .filter(|value| !value.trim().is_empty())
-        .cloned()
-        .ok_or_else(|| missing_config(values, key))
-}
-
-fn missing_config(values: &HashMap<String, String>, missing_key: &str) -> AppError {
-    let mut missing = vec![missing_key.to_owned()];
-    for key in ["API_ADMIN_TOKEN", "DATABASE_URL", "DISCORD_BOT_TOKEN"] {
-        if key != missing_key
-            && values
-                .get(key)
-                .filter(|value| !value.trim().is_empty())
-                .is_none()
-        {
-            missing.push(key.to_owned());
-        }
-    }
-    missing.sort();
-    missing.dedup();
-
-    AppError::Config(format!("missing required config: {}", missing.join(", ")))
 }

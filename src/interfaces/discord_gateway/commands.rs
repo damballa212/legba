@@ -18,28 +18,7 @@ const ADMIN_ONLY_MSG: &str =
 const DEFAULT_LANG_A: &str = "es";
 const DEFAULT_LANG_B: &str = "ja";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Subcommand {
-    Activate,
-    Deactivate,
-    Status,
-}
-
-fn normalize_root(token: &str) -> bool {
-    matches!(
-        token.to_lowercase().as_str(),
-        "traduccion" | "traducción" | "translation"
-    )
-}
-
-fn normalize_subcommand(token: &str) -> Option<Subcommand> {
-    match token.to_lowercase().as_str() {
-        "activar" | "activate" => Some(Subcommand::Activate),
-        "desactivar" | "deactivate" => Some(Subcommand::Deactivate),
-        "estado" | "status" => Some(Subcommand::Status),
-        _ => None,
-    }
-}
+use crate::core::commands::{Subcommand, normalize_root, normalize_subcommand};
 
 /// Entry point called by the message handler for any message starting with `!aiadmin`.
 /// `rest` is the text after the `!aiadmin` token (already trimmed).

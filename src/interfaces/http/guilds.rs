@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::json;
 use tracing::{error, info, instrument};
 
-pub use super::AppErrorResponse;
+use super::AppErrorResponse;
 use crate::{
     app::AppState,
     core::{
@@ -37,7 +37,7 @@ pub async fn get_guild_structure(
     info!("fetching guild structure");
 
     let structure = state
-        .discord
+        .discord_client()?
         .get_guild_structure(&guild_id)
         .await
         .map_err(AppErrorResponse)?;
@@ -76,7 +76,7 @@ pub async fn audit_guild(
     info!("auditing guild");
 
     let structure = state
-        .discord
+        .discord_client()?
         .get_guild_structure(&guild_id)
         .await
         .map_err(AppErrorResponse)?;

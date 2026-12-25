@@ -1,23 +1,19 @@
+use crate::{
+    app::AppState,
+    core::{
+        conversation,
+        translation::{TranslationPlatform, TranslationRequest, service::validate_langs},
+        voice::{self, AudioInput},
+    },
+    interfaces::http::AppErrorResponse,
+};
 use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
-use tracing::{info, instrument};
-
-use crate::{
-    app::AppState,
-    core::{
-        errors::AppError,
-        translation::{
-            TranslationPlatform, TranslationSourceType,
-            service::{self, validate_langs},
-        },
-    },
-    interfaces::http::{ai::AppErrorResponse, transcribe::call_whisper},
-};
+use tracing::instrument;
 
 #[derive(Debug, Deserialize)]
 pub struct TranscribeLiveRequest {
@@ -45,75 +41,28 @@ pub async fn transcribe_live(
     Path(guild_id): Path<String>,
     Json(body): Json<TranscribeLiveRequest>,
 ) -> Result<(StatusCode, Json<TranscribeLiveResponse>), AppErrorResponse> {
-    if !state.config.ai_enabled {
-        return Err(AppErrorResponse(AppError::Config(
-            "AI features not enabled".to_owned(),
-        )));
-    }
-
-    if body.audio_b64.is_empty() {
-        return Err(AppErrorResponse(AppError::Validation(
-            "audio_b64 is empty".to_owned(),
-        )));
-    }
-
-    let (api_key, base_url, model) = state
-        .config
-        .whisper_credentials()
-        .ok_or_else(|| AppError::Config("No API key configured for transcription".to_owned()))?;
-    let api_key = api_key.expose_secret().to_owned();
-    let base_url = base_url.to_owned();
-    let model = model.to_owned();
-
-    let (lang_a, lang_b, extra_langs) =
-        validate_langs(&body.lang_a, &body.lang_b, &[]).map_err(AppErrorResponse)?;
-
-    let channel_id = crate::core::conversation::api(&guild_id, body.channel_id.as_deref());
-
-    info!("live transcription chunk");
-
-    let audio_bytes = BASE64
-        .decode(&body.audio_b64)
-        .map_err(|e| AppError::Validation(format!("Invalid base64 audio: {e}")))?;
-
-    let transcript = call_whisper(
-        &api_key,
-        &base_url,
-        &model,
-        &audio_bytes,
+    let (lang_a, lang_b, extra_langs) = validate_langs(&body.lang_a, &body.lang_b, &[])?;
+    let channel_id = conversation::api(&guild_id, body.channel_id.as_deref());
+    let (transcript, result) = voice::transcribe_and_translate(
+        &state.config,
+        state.db.as_ref(),
+        AudioInput::LiveBase64(&body.audio_b64),
         &body.mime_type,
-        None,
+        |text, source_type| TranslationRequest {
+            text,
+            lang_a,
+            lang_b,
+            extra_langs,
+            channel_id,
+            user_id: body.user_id,
+            display_name: body.username,
+            message_id: None,
+            platform: TranslationPlatform::Api,
+            source_type,
+            db_context_timeout: None,
+        },
     )
-    .await
-    .map_err(AppErrorResponse)?;
-
-    if transcript.is_empty() {
-        return Err(AppErrorResponse(AppError::Validation(
-            "Empty transcription result".to_owned(),
-        )));
-    }
-
-    info!("live whisper transcription done");
-
-    let req = service::TranslationRequest {
-        text: transcript.clone(),
-        lang_a,
-        lang_b,
-        extra_langs,
-        channel_id,
-        user_id: body.user_id.clone(),
-        display_name: body.username.clone(),
-        message_id: None,
-        platform: TranslationPlatform::Api,
-        source_type: TranslationSourceType::LiveVoice,
-        db_context_timeout: None,
-    };
-
-    let result = service::translate(&state.config, state.db.as_ref(), &req)
-        .await
-        .map_err(AppErrorResponse)?;
-
-    info!(source = %result.source_lang, target = %result.target_lang, "live translation done");
+    .await?;
 
     Ok((
         StatusCode::OK,

@@ -8,7 +8,7 @@ Quip helps people who speak different languages follow the same conversation in 
 
 **Translation history is off by default.** Quip still sends content to configured providers and records translation metadata. Review [data sharing, retention and rollback](docs/privacy.md) before enabling AI or upgrading an existing database.
 
-One Rust process serves HTTP and optionally runs the Discord Gateway. The platforms share translation and chat logic. Discord server administration stays on Discord.
+One Rust process serves HTTP and optionally runs the Discord Gateway. The platforms share translation and chat logic. Discord administration is experimental and disabled by default.
 
 ## Quickstart
 
@@ -19,7 +19,7 @@ cp -n .env.example .env
 ```
 
 1. Set `DATABASE_URL` to a development database. To use the bundled database, run `docker compose up -d postgres` and wait for it to become healthy. Match the connection settings in [docker-compose.yml](docker-compose.yml).
-2. Set a private `API_ADMIN_TOKEN` for the admin API. Startup also requires a nonempty `DISCORD_BOT_TOKEN`. For HTTP-only development, use a placeholder and set `DISCORD_GATEWAY_ENABLED=false`.
+2. Leave the bot tokens and `API_ADMIN_TOKEN` empty. Only the health endpoint is available until you enable an integration.
 3. Set `APP_HOST=127.0.0.1` and `APP_PORT=8080`. Leave `AI_ENABLED=false` and the Telegram token unset for this check. Keep credentials out of version control.
 
 Run `cargo run`. Quip applies database migrations on startup. From another terminal, run the following check.
@@ -46,7 +46,22 @@ Use [the environment template](.env.example) as a starting point. [AppConfig](sr
 
 Blank provider settings use defaults. Keys can be inherited only within the same origin (scheme, host and effective port). Set a dedicated key for each different origin. Check [provider routing](docs/privacy.md#provider-routing) before sharing any content.
 
-Protect the HTTP routes under `/guilds` with `API_ADMIN_TOKEN` via a bearer token or `X-API-Key`. Keep the API private. Only the Telegram webhook needs public ingress for Telegram.
+Enable the translation API under `/guilds` with `API_ADMIN_TOKEN` via a bearer token or `X-API-Key`. Keep the API private. Only the Telegram webhook needs public ingress for Telegram.
+
+### Platform modes and upgrades
+
+| Mode | Required beyond PostgreSQL |
+| --- | --- |
+| Discord | `DISCORD_BOT_TOKEN`. The gateway starts by default when a token is present. |
+| Telegram | `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` together. Set an allowlist before accepting messages. |
+| Both | Both sets of settings. Each platform keeps separate conversations. |
+| HTTP only | Leave bot tokens empty. Set `API_ADMIN_TOKEN` for authenticated translation and chat. |
+
+Enable AI and configure a text provider to translate in any mode. Set boolean switches to `true` or `false` or omit them. Blank optional credentials count as absent. Invalid addresses, ports, missing paired Telegram settings and enabled integrations with missing credentials fail at startup.
+
+On upgrade, retain the existing database and check [retention and rollback](docs/privacy.md#rollback) before starting. Keep the old token names. Set explicit voice URLs to keep using voice. The old unused transcription fallback setting has no effect. Text providers share an HTTP pool with a 15-second deadline across distinct model attempts. Missing or malformed JSON can advance to the next configured fallback.
+
+**Experimental administration** includes server structure, audits, agent, plans and administrative AI routes. They return 404 by default, even with a valid API token. Leave `DISCORD_ADMIN_ENABLED=false` until the separate administration review is complete. For isolated compatibility tests, the previous routes require `DISCORD_ADMIN_ENABLED=true`, `DISCORD_BOT_TOKEN` and `API_ADMIN_TOKEN`. Use `DISCORD_GATEWAY_ENABLED=false` to avoid starting a listener on Discord. Revert the admin switch and restart to remove these routes. This keeps existing plans and audit data in PostgreSQL. HTTP-initiated Discord speech delivery also requires the admin switch.
 
 ## Voice requirements
 

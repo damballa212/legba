@@ -37,7 +37,7 @@ async fn health_returns_service_status() {
 }
 
 #[test]
-fn config_from_env_requires_database_url_and_discord_token() {
+fn config_requires_only_database_url() {
     let err = AppConfig::from_pairs([
         ("APP_HOST", "127.0.0.1"),
         ("APP_PORT", "8080"),
@@ -46,9 +46,9 @@ fn config_from_env_requires_database_url_and_discord_token() {
     .unwrap_err();
 
     let message = err.to_string();
-    assert!(message.contains("API_ADMIN_TOKEN"));
+    assert!(!message.contains("API_ADMIN_TOKEN"));
     assert!(message.contains("DATABASE_URL"));
-    assert!(message.contains("DISCORD_BOT_TOKEN"));
+    assert!(!message.contains("DISCORD_BOT_TOKEN"));
 }
 
 #[test]
@@ -71,8 +71,14 @@ fn config_from_env_parses_server_address() {
         config.database_url.expose_secret(),
         "postgres://postgres:postgres@localhost:5432/legba"
     );
-    assert_eq!(config.discord_bot_token.expose_secret(), "test-token");
-    assert_eq!(config.api_admin_token.expose_secret(), "admin-token");
+    assert_eq!(
+        config.discord_bot_token.as_ref().unwrap().expose_secret(),
+        "test-token"
+    );
+    assert_eq!(
+        config.api_admin_token.as_ref().unwrap().expose_secret(),
+        "admin-token"
+    );
     assert_eq!(config.rust_log, "debug");
 }
 

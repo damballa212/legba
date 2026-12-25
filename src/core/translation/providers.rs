@@ -1,12 +1,14 @@
 use reqwest::Client;
 use serde_json::Value;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tokio::time::{sleep, timeout};
 use tracing::{info, warn};
 
 use crate::core::{
     config::{AppConfig, provider_url},
     errors::AppError,
     translation::validation::{ParsedTranslation, parse_and_validate_translation_response},
+    transport::client,
 };
 
 #[derive(Clone, Copy)]
@@ -56,8 +58,23 @@ impl<'a> Providers<'a> {
         Ok(Self(slots))
     }
 
-    pub(crate) async fn chat(&self, messages: &[Value]) -> Result<(String, String), AppError> {
-        self.run(messages, false, Ok).await
+    pub(crate) async fn chat(
+        &self,
+        messages: &[Value],
+        languages: [&str; 2],
+    ) -> Result<(Value, String), AppError> {
+        self.run(messages, Task::Chat, |raw| {
+            let invalid = || AppError::Discord("Invalid bilingual chat output".to_owned());
+            let reply: Value = serde_json::from_str(&raw).map_err(|_| invalid())?;
+            if languages
+                .iter()
+                .any(|key| reply[*key].as_str().is_none_or(|v| v.trim().is_empty()))
+            {
+                return Err(invalid());
+            }
+            Ok(reply)
+        })
+        .await
     }
 
     pub(crate) async fn translate(
@@ -67,9 +84,28 @@ impl<'a> Providers<'a> {
         lang_a: &str,
         lang_b: &str,
     ) -> Result<(ParsedTranslation, String), AppError> {
-        self.run(messages, true, |raw| {
+        self.run(messages, Task::Translation, |raw| {
+            let json = raw
+                .strip_prefix("```json")
+                .or_else(|| raw.strip_prefix("```"))
+                .and_then(|body| body.strip_suffix("```"))
+                .unwrap_or(&raw);
+            let invalid = || AppError::Discord("Invalid translation output".to_owned());
+            let output: Value = serde_json::from_str(json).map_err(|_| invalid())?;
+            if output["translated"]
+                .as_str()
+                .is_none_or(|v| v.trim().is_empty())
+                || output["source_lang"]
+                    .as_str()
+                    .map(str::trim)
+                    .is_none_or(|code| {
+                        code.len() != 2 || !code.bytes().all(|b| b.is_ascii_lowercase())
+                    })
+            {
+                return Err(invalid());
+            }
             parse_and_validate_translation_response(&raw, input, lang_a, lang_b)
-                .map_err(|_| AppError::Discord("Invalid translation output".to_owned()))
+                .map_err(|_| invalid())
         })
         .await
     }
@@ -77,20 +113,40 @@ impl<'a> Providers<'a> {
     async fn run<T>(
         &self,
         messages: &[Value],
-        translation: bool,
+        task: Task,
         parse: impl Fn(String) -> Result<T, AppError>,
     ) -> Result<(T, String), AppError> {
-        let mut last = AppError::Config("No provider configured".to_owned());
-        for slot in &self.0 {
-            match request(*slot, messages, translation).await.and_then(&parse) {
-                Ok(value) => return Ok((value, slot.model.to_owned())),
-                Err(error) => {
-                    warn!(error = %error, "Provider request failed");
-                    last = error;
+        timeout(Duration::from_secs(15), async {
+            let mut seen = Vec::new();
+            let mut last = AppError::Config("No provider configured".to_owned());
+            for slot in &self.0 {
+                let (url, protocol) = match endpoint(*slot) {
+                    Ok(target) => target,
+                    Err(error) => {
+                        last = error;
+                        continue;
+                    }
+                };
+                let target = (url, slot.model);
+                if seen.contains(&target) {
+                    continue;
+                }
+                seen.push(target.clone());
+                match request(*slot, target.0, protocol, messages, task)
+                    .await
+                    .and_then(&parse)
+                {
+                    Ok(value) => return Ok((value, slot.model.to_owned())),
+                    Err(error) => {
+                        warn!(error = %error, "Provider request failed");
+                        last = error;
+                    }
                 }
             }
-        }
-        Err(last)
+            Err(last)
+        })
+        .await
+        .map_err(|_| AppError::Discord("Provider deadline exceeded".to_owned()))?
     }
 }
 
@@ -117,7 +173,7 @@ pub async fn call_with_fallback(
     });
     let slots = [Some(primary), first, fallback2.copied()];
     let providers = Providers(slots.into_iter().flatten().collect());
-    providers.chat(messages).await
+    providers.run(messages, Task::Chat, Ok).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -233,16 +289,14 @@ pub async fn call_model(
     api_key: &str,
     messages: &[serde_json::Value],
 ) -> Result<String, AppError> {
-    request(
-        ModelSlot {
-            model,
-            base_url,
-            api_key,
-        },
-        messages,
-        false,
-    )
+    Providers(vec![ModelSlot {
+        model,
+        base_url,
+        api_key,
+    }])
+    .run(messages, Task::Chat, Ok)
     .await
+    .map(|(raw, _)| raw)
 }
 
 const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
@@ -252,23 +306,33 @@ pub async fn call_gemini_native(
     api_key: &str,
     messages: &[Value],
 ) -> Result<String, AppError> {
-    request(
-        ModelSlot {
-            model,
-            base_url: GEMINI_BASE,
-            api_key,
-        },
-        messages,
-        false,
-    )
-    .await
+    call_model(model, GEMINI_BASE, api_key, messages).await
 }
 
 fn invalid_endpoint() -> AppError {
     AppError::Config("Invalid provider endpoint or model".to_owned())
 }
 
-fn endpoint(slot: ModelSlot<'_>) -> Result<(reqwest::Url, bool), AppError> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Task {
+    Chat,
+    Translation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Protocol {
+    Gemini,
+    Reasoning,
+    ChatCompletions,
+}
+
+impl Protocol {
+    fn deadline(self) -> Duration {
+        Duration::from_secs(if self == Self::Reasoning { 8 } else { 5 })
+    }
+}
+
+fn endpoint(slot: ModelSlot<'_>) -> Result<(reqwest::Url, Protocol), AppError> {
     let mut url = provider_url(slot.base_url).ok_or_else(invalid_endpoint)?;
     let path = url.path().trim_end_matches('/');
     let native = url.scheme() == "https"
@@ -297,15 +361,24 @@ fn endpoint(slot: ModelSlot<'_>) -> Result<(reqwest::Url, bool), AppError> {
             segments.extend(["chat", "completions"]);
         }
     }
-    Ok((url, native))
+    let protocol = if native {
+        Protocol::Gemini
+    } else if is_reasoning_model(slot.model) {
+        Protocol::Reasoning
+    } else {
+        Protocol::ChatCompletions
+    };
+    Ok((url, protocol))
 }
 
 async fn request(
     slot: ModelSlot<'_>,
+    url: reqwest::Url,
+    protocol: Protocol,
     messages: &[Value],
-    translation: bool,
+    task: Task,
 ) -> Result<String, AppError> {
-    let (url, native) = endpoint(slot)?;
+    let native = protocol == Protocol::Gemini;
     let model = slot.model;
     let mut payload = if native {
         let (system_text, contents) = to_gemini_contents(messages);
@@ -319,7 +392,7 @@ async fn request(
                 "thinkingConfig": {"thinkingBudget": 0}
             }
         })
-    } else if is_reasoning_model(model) {
+    } else if protocol == Protocol::Reasoning {
         serde_json::json!({
             "model": model,
             "messages": to_reasoning_messages(messages),
@@ -335,25 +408,42 @@ async fn request(
         })
     };
 
-    if translation {
+    if task == Task::Translation {
         if native {
             payload["generationConfig"]["responseSchema"] = gemini_translation_schema();
         } else {
             payload["response_format"] = translation_json_schema();
         }
     }
-    let timeout_secs = if is_reasoning_model(model) { 8 } else { 5 };
     let t0 = Instant::now();
-    let client = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|_| AppError::Discord("Provider client unavailable".to_owned()))?;
-    let response = authenticated(&client, url, native, slot.api_key)?
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|_| AppError::Discord("Provider request failed".to_owned()))?;
+    // Only replay a failed connection or an explicit rate rejection, once.
+    // A timeout after sending, a 5xx or bad output may already have incurred a charge.
+    let mut retried = false;
+    let response = loop {
+        let remaining = protocol
+            .deadline()
+            .checked_sub(t0.elapsed())
+            .ok_or_else(|| AppError::Discord("Provider deadline exceeded".to_owned()))?;
+        let result = authenticated(client(), url.clone(), native, slot.api_key)?
+            .timeout(remaining)
+            .json(&payload)
+            .send()
+            .await;
+        match result {
+            Err(error) if !retried && error.is_connect() => {}
+            Err(_) => return Err(AppError::Discord("Provider request failed".to_owned())),
+            Ok(response)
+                if !retried
+                    && response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    && response
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .is_none_or(|value| value == "0") => {}
+            Ok(response) => break response,
+        }
+        retried = true;
+        sleep(Duration::from_millis(100)).await;
+    };
     info!(
         api_ms = t0.elapsed().as_millis(),
         "Provider response received"
@@ -408,9 +498,9 @@ mod tests {
             model: "gemini-test",
             api_key: "fixture",
         };
-        let (url, native) = endpoint(slot).unwrap();
-        assert!(native);
-        let request = authenticated(&Client::new(), url, native, slot.api_key)
+        let (url, protocol) = endpoint(slot).unwrap();
+        assert_eq!(protocol, Protocol::Gemini);
+        let request = authenticated(client(), url, protocol == Protocol::Gemini, slot.api_key)
             .unwrap()
             .build()
             .unwrap();

@@ -221,3 +221,141 @@ async fn provider_errors_hide_body_and_url_and_do_not_follow_redirects() {
     }
     assert!(other.received_requests().await.unwrap().is_empty());
 }
+
+fn chat_config(primary: &str, backup: &str) -> AppConfig {
+    config(&[
+        ("TRANSLATION_BASE_URL", primary),
+        ("TRANSLATION_MODEL", "primary"),
+        ("TRANSLATION_API_KEY", "text"),
+        ("TRANSLATION_FALLBACK_BASE_URL", backup),
+        ("TRANSLATION_FALLBACK_MODEL", "backup"),
+        ("TRANSLATION_FALLBACK_API_KEY", "backup"),
+    ])
+}
+
+const ANSWERS: &str = r#"{"es":"hola","en":"hello"}"#;
+
+#[tokio::test]
+async fn chat_recovers_from_connection_failure() {
+    // Reserve a local port without listening so the connection is refused.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let unavailable = format!("http://{}", socket.local_addr().unwrap());
+    let backup = MockServer::start().await;
+    expect_call(&backup, "backup", "Bearer backup", success(ANSWERS)).await;
+    let cfg = chat_config(&unavailable, &backup.uri());
+    let reply = answer_bilingual(&cfg, "hello", "es", "en").await.unwrap();
+    assert_eq!(reply.model_used, "backup");
+}
+
+#[tokio::test]
+async fn rate_limit_recovery_stops_before_backup() {
+    let primary = MockServer::start().await;
+    let backup = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "0"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&primary)
+        .await;
+    expect_call(&primary, "primary", "Bearer text", success(ANSWERS)).await;
+    let cfg = chat_config(&primary.uri(), &backup.uri());
+    let reply = answer_bilingual(&cfg, "hello", "es", "en").await.unwrap();
+    assert_eq!(reply.model_used, "primary");
+    assert_eq!(primary.received_requests().await.unwrap().len(), 2);
+    assert!(backup.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn persistent_rate_limit_has_a_bounded_retry() {
+    let primary = MockServer::start().await;
+    let backup = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429))
+        .expect(2)
+        .mount(&primary)
+        .await;
+    expect_call(&backup, "backup", "Bearer backup", success(ANSWERS)).await;
+    let cfg = chat_config(&primary.uri(), &backup.uri());
+    let reply = answer_bilingual(&cfg, "hello", "es", "en").await.unwrap();
+    assert_eq!(reply.model_used, "backup");
+}
+
+#[tokio::test]
+async fn invalid_chat_answers_switch_models_without_replay() {
+    for content in [
+        "invalid",
+        r#"{"es":"hola","fr":"bonjour"}"#,
+        r#"{"es":" ","en":"hello"}"#,
+    ] {
+        let primary = MockServer::start().await;
+        let backup = MockServer::start().await;
+        expect_call(&primary, "primary", "Bearer text", success(content)).await;
+        expect_call(&backup, "backup", "Bearer backup", success(ANSWERS)).await;
+        let cfg = chat_config(&primary.uri(), &backup.uri());
+        let reply = answer_bilingual(&cfg, "hello", "es", "en").await.unwrap();
+        assert_eq!(reply.model_used, "backup");
+        assert_eq!(reply.answer_a, "hola");
+    }
+}
+
+#[tokio::test]
+async fn invalid_translation_skips_duplicate_slot_and_recovers() {
+    use legba::core::translation::{ModelSlot, call_translation_with_fallback};
+    let server = MockServer::start().await;
+    let url = server.uri();
+    expect_call(
+        &server,
+        "primary",
+        "Bearer text",
+        success(r#"{"translated":"Hola mundo"}"#),
+    )
+    .await;
+    expect_call(
+        &server,
+        "backup",
+        "Bearer backup",
+        success(r#"{"translated":"Hola mundo","source_lang":"ru"}"#),
+    )
+    .await;
+    let last = ModelSlot {
+        model: "backup",
+        base_url: &url,
+        api_key: "backup",
+    };
+    let (result, model) = call_translation_with_fallback(
+        "primary",
+        Some("primary"),
+        &url,
+        "text",
+        &format!("{url}/"),
+        "text",
+        Some(&last),
+        &[],
+        "Привет мир",
+        "ru",
+        "es",
+    )
+    .await
+    .unwrap();
+    assert_eq!(model, "backup");
+    assert_eq!(result.translated, "Hola mundo");
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn long_retry_after_switches_provider_without_replaying() {
+    let primary = MockServer::start().await;
+    let backup = MockServer::start().await;
+    expect_call(
+        &primary,
+        "primary",
+        "Bearer text",
+        ResponseTemplate::new(429).insert_header("retry-after", "60"),
+    )
+    .await;
+    expect_call(&backup, "backup", "Bearer backup", success(ANSWERS)).await;
+    let cfg = chat_config(&primary.uri(), &backup.uri());
+    let reply = answer_bilingual(&cfg, "hello", "es", "en").await.unwrap();
+    assert_eq!(reply.model_used, "backup");
+}

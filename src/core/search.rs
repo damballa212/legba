@@ -1,4 +1,3 @@
-use reqwest::Client;
 use serde_json::Value;
 use std::time::Duration;
 use tracing::warn;
@@ -16,12 +15,9 @@ pub async fn tavily_search(api_key: &str, query: &str) -> Option<String> {
         "include_answer": true,
     });
 
-    let response = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()
-        .ok()?
+    let response = crate::core::transport::client()
         .post("https://api.tavily.com/search")
+        .timeout(Duration::from_secs(5))
         .header("Content-Type", "application/json")
         .json(&payload)
         .send()

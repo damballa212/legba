@@ -6,7 +6,7 @@ use axum::{
 use serde::Deserialize;
 use tracing::instrument;
 
-use crate::{app::AppState, core::chat::answer_bilingual, interfaces::http::ai::AppErrorResponse};
+use crate::{app::AppState, core::chat::answer_bilingual, interfaces::http::AppErrorResponse};
 
 pub use crate::core::chat::ChatResponse;
 

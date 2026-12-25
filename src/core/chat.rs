@@ -160,16 +160,13 @@ pub async fn answer_bilingual(
 
     let started_at = Instant::now();
 
-    let (raw, model_used) = providers.chat(&messages).await?;
+    let (parsed, model_used) = providers.chat(&messages, [&a_code, &b_code]).await?;
 
     info!(
         model = %model_used,
         latency_ms = started_at.elapsed().as_millis(),
         "chat complete"
     );
-
-    let parsed: Value = serde_json::from_str(raw.trim())
-        .map_err(|_| AppError::Discord("Chat model returned invalid JSON response".to_owned()))?;
 
     let answer_a = parsed
         .get(&a_code)

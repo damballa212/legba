@@ -18,6 +18,8 @@ async fn main() -> AppResult<()> {
 
     let config = AppConfig::from_env()?;
     init_tracing(&config.rust_log);
+    // Telegram and HTTP clients may use TLS before the Discord gateway starts.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let gateway_enabled = config.discord_gateway_enabled;
     let telegram_bot_username = fetch_telegram_bot_username(&config).await;
 
@@ -39,20 +41,13 @@ async fn main() -> AppResult<()> {
         }
     });
     let addr = config.server_addr();
-    let state = AppState::new(config, pool, telegram_bot_username);
+    let state = AppState::new(config, pool, telegram_bot_username)?;
     let app = build_router(state.clone());
 
     let listener = TcpListener::bind(addr).await?;
     info!(%addr, "legba listening");
 
     if gateway_enabled {
-        // The process links both `ring` and `aws-lc-rs` (pulled in by different
-        // dependencies), so rustls can't auto-select a default crypto provider —
-        // it must be installed explicitly once, before any TLS/WSS connection.
-        rustls::crypto::aws_lc_rs::default_provider()
-            .install_default()
-            .expect("failed to install rustls crypto provider");
-
         tokio::select! {
             result = axum::serve(listener, app) => result?,
             result = discord_gateway::run(state) => result?,

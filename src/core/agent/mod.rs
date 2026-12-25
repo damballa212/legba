@@ -1,4 +1,3 @@
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{debug, info, instrument};
@@ -133,7 +132,7 @@ pub async fn decide_agent_action(
     let url = format!("{}/chat/completions", config.ai_base_url);
     debug!("calling agent router model");
 
-    let response = Client::new()
+    let response = crate::core::transport::client()
         .post(&url)
         .header("Authorization", format!("Bearer {api_key}"))
         .header("Content-Type", "application/json")

@@ -1,6 +1,6 @@
 //! Limits applied to audio from all transports before an external provider sees it.
 use crate::core::errors::{AppError, AppResult};
-use reqwest::{Client, Url, redirect::Policy};
+use reqwest::Url;
 use std::{process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -35,10 +35,7 @@ fn discord_url(raw: &str) -> AppResult<Url> {
 
 pub async fn download_discord(raw: &str) -> AppResult<Vec<u8>> {
     let url = discord_url(raw)?;
-    let response = Client::builder()
-        .redirect(Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()?
+    let response = crate::core::transport::client()
         .get(url)
         .send()
         .await

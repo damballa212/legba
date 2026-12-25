@@ -1,4 +1,3 @@
-use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::{debug, info, instrument};
@@ -50,7 +49,7 @@ pub async fn generate_plan_from_prompt(
     debug!("calling LLM for prompt-based plan");
 
     let url = format!("{}/chat/completions", config.ai_base_url);
-    let response = Client::new()
+    let response = crate::core::transport::client()
         .post(&url)
         .header("Authorization", format!("Bearer {api_key}"))
         .header("Content-Type", "application/json")
