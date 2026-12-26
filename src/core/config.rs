@@ -174,10 +174,11 @@ impl AppConfig {
         let translation_reasoning_effort = match setting("TRANSLATION_REASONING_EFFORT").as_deref()
         {
             None | Some("low") => "low",
+            Some("medium") => "medium",
             Some("none") => "none",
             Some(_) => {
                 return Err(AppError::Config(
-                    "TRANSLATION_REASONING_EFFORT must be low or none".into(),
+                    "TRANSLATION_REASONING_EFFORT must be low, medium or none".into(),
                 ));
             }
         };

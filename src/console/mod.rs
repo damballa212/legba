@@ -2,6 +2,7 @@
 mod cli;
 mod conversations;
 mod platform;
+mod presence;
 mod settings;
 mod store;
 mod web;
@@ -61,6 +62,7 @@ struct Runtime {
     values: Settings,
     db: Option<PgPool>,
     child: Option<Child>,
+    presence: presence::Presence,
 }
 impl Runtime {
     async fn start(&mut self) -> Result<()> {
@@ -69,20 +71,28 @@ impl Runtime {
         {
             child.kill().await?;
         }
-        self.child = Some(
-            Command::new(std::env::current_exe()?)
-                .env_clear()
-                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-                .envs(
-                    self.values
-                        .iter()
-                        .filter(|(key, _)| key.as_str() != "POSTGRES_PASSWORD"),
-                )
-                .env("QUIP_MANAGED", "1")
-                .arg("serve")
-                .kill_on_drop(true)
-                .spawn()?,
-        );
+        let mut command = Command::new(std::env::current_exe()?);
+        command.env_clear();
+        if self.db.is_some() {
+            command
+                .env("QUIP_REPORT", "1")
+                .stdout(std::process::Stdio::piped());
+        }
+        let mut child = command
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .envs(
+                self.values
+                    .iter()
+                    .filter(|(key, _)| key.as_str() != "POSTGRES_PASSWORD"),
+            )
+            .env("QUIP_MANAGED", "1")
+            .arg("serve")
+            .kill_on_drop(true)
+            .spawn()?;
+        if let Some(pipe) = child.stdout.take() {
+            self.presence = presence::Presence::listen(pipe);
+        }
+        self.child = Some(child);
         Ok(())
     }
     async fn save(&mut self, fields: Settings) -> Result<()> {
@@ -109,26 +119,23 @@ impl Runtime {
         self.values = next;
         self.start().await
     }
+    fn status(&mut self) -> Result<Value> {
+        let live = match self.child.as_mut() {
+            Some(child) => child.try_wait()?.is_none(),
+            None => false,
+        };
+        Ok(json!({"running":live, "bots":self.presence.snapshot(live)}))
+    }
     async fn snapshot(&mut self) -> Result<Value> {
         let mut view = if let Some(db) = &self.db {
             conversations::snapshot(db).await?
         } else {
             json!({})
         };
-        let live = match self.child.as_mut() {
-            Some(child) => child.try_wait()?.is_none(),
-            None => false,
-        };
-        view["running"] = json!(live);
+        view["status"] = self.status()?;
+        view["running"] = view["status"]["running"].clone();
         view["ready"] = json!(self.db.is_some());
-        let mut settings = settings::visible(&self.values);
-        if let Ok(cfg) = settings::parse(&self.values) {
-            settings["stt"] = json!(cfg.whisper_credentials().is_some());
-            settings["tts"] = json!(cfg.tts_credentials().is_some());
-            settings["AI_ENABLED"] = json!(cfg.ai_enabled.to_string());
-            settings["RETENTION_DAYS"] = json!(cfg.retention_days.to_string());
-        }
-        view["settings"] = settings;
+        view["settings"] = settings::visible(&self.values);
         view["languages"] = json!(
             crate::core::languages::LANGUAGES
                 .iter()
@@ -160,6 +167,7 @@ async fn serve(store: Store, values: Settings, container: bool, port: u16) -> Re
         }
     }
     let mut runtime = Runtime {
+        presence: Default::default(),
         store,
         values,
         child: None,

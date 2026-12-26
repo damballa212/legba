@@ -94,7 +94,16 @@ pub fn visible(settings: &Settings) -> Value {
         "webhook".into(),
         json!(settings.contains_key("TELEGRAM_WEBHOOK_SECRET")),
     );
-    Value::Object(values)
+    let mut view = Value::Object(values);
+    if let Ok(cfg) = parse(settings) {
+        view["effective_model"] = json!(cfg.translation_model);
+        view["effective_key"] = json!(cfg.translation_key().is_some());
+        view["stt"] = json!(cfg.whisper_credentials().is_some());
+        view["tts"] = json!(cfg.tts_credentials().is_some());
+        view["AI_ENABLED"] = json!(cfg.ai_enabled.to_string());
+        view["RETENTION_DAYS"] = json!(cfg.retention_days.to_string());
+    }
+    view
 }
 pub fn parse(map: &Settings) -> Result<AppConfig> {
     let config = AppConfig::from_pairs(map.clone())
@@ -184,12 +193,50 @@ pub fn patch(old: &Settings, fields: &Settings) -> Result<Settings> {
     }) {
         return Err(Failure::Input("Formato de token de Discord inválido."));
     }
-    parse(&next)?;
+    let cfg = parse(&next)?;
+    if cfg.ai_enabled
+        && !next.contains_key("TRANSLATION_MODEL")
+        && !next.contains_key("AI_MODEL")
+        && (fields.contains_key("AI_ENABLED")
+            || fields.contains_key("TRANSLATION_MODEL")
+            || fields.contains_key("AI_MODEL"))
+    {
+        return Err(Failure::Input(
+            "Elige un modelo antes de activar las traducciones.",
+        ));
+    }
     Ok(next)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panel_uses_the_workers_model_and_preserves_inherited_credentials() {
+        let base = Settings::from([
+            ("DATABASE_URL".into(), "postgres://host/private".into()),
+            ("AI_MODEL".into(), "base".into()),
+            ("OPENAI_API_KEY".into(), "private-sentinel".into()),
+            ("AI_ENABLED".into(), "true".into()),
+        ]);
+        let dedicated = patch(
+            &base,
+            &Settings::from([("TRANSLATION_MODEL".into(), "chosen".into())]),
+        )
+        .unwrap();
+        let view = visible(&dedicated);
+        assert_eq!(view["effective_model"], "chosen");
+        assert_eq!(view["effective_key"], true);
+        assert!(!view.to_string().contains("private"));
+        let edited = patch(
+            &dedicated,
+            &Settings::from([("TRANSLATION_REASONING_EFFORT".into(), "none".into())]),
+        )
+        .unwrap();
+        assert_eq!(edited["OPENAI_API_KEY"], base["OPENAI_API_KEY"]);
+        assert_eq!(visible(&edited)["effective_model"], "chosen");
+        assert_eq!(visible(&base)["effective_model"], "base");
+        assert!(patch(&base, &Settings::from([("AI_MODEL".into(), String::new())])).is_err());
+    }
     #[test]
     fn secrets_are_write_only_and_cannot_follow_a_changed_destination() {
         let old = Settings::from([

@@ -1,27 +1,59 @@
 use super::*;
-const NAV: [(&str, &str); 6] = [
-    (
-        "Resumen",
-        "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
-    ),
-    (
-        "Conversaciones",
-        "M20 15a3 3 0 0 1-3 3H9l-6 4V6q0-3 3-3h11q3 0 3 3zM7 9h9M7 13h5",
-    ),
-    ("Actividad", "M2 12h5l3-8 4 16 3-8h5"),
-    (
-        "Conexiones",
-        "M9 14l6-6M8 9l-4 4a5 5 0 0 0 7 7l4-4M16 15l4-4a5 5 0 0 0-7-7l-4 4",
-    ),
-    (
-        "Proveedores",
-        "M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10",
-    ),
-    (
-        "Ajustes",
-        "M3 7h10m4 0h4M3 17h4m4 0h10M13 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
-    ),
+const NAV: [&str; 6] = [
+    "Chats",
+    "Actividad",
+    "Conexiones",
+    "Proveedores",
+    "Ajustes",
+    "Resumen",
 ];
+
+pub fn bot_status(p: Panel, telegram: bool) -> impl IntoView {
+    let key = if telegram { "telegram" } else { "discord" };
+    move || {
+        let status = p.live.get();
+        let cfg = p.data.with_untracked(|d| d["settings"].clone());
+        let bot = &status["bots"][key];
+        let online = yes(&bot["online"]);
+        let label = if !yes(&cfg[if telegram {
+            "TELEGRAM_BOT_TOKEN"
+        } else {
+            "DISCORD_BOT_TOKEN"
+        }]) {
+            "Sin configurar"
+        } else if status.is_null() {
+            "Estado desconocido"
+        } else if !yes(&status["running"]) {
+            "Servicio detenido"
+        } else if telegram && yes(&cfg["webhook"]) {
+            "Webhook configurado"
+        } else if !telegram && cfg["DISCORD_GATEWAY_ENABLED"] == "false" {
+            "Desactivado"
+        } else if online {
+            "Conectado"
+        } else if bot.is_null() {
+            "Esperando conexión"
+        } else {
+            "Sin respuesta reciente"
+        };
+        let name = text(&bot["name"]);
+        let name = if name.is_empty() {
+            name
+        } else if telegram {
+            format!("@{} · ", name.trim_start_matches('@'))
+        } else {
+            format!("{name} · ")
+        };
+        view! {<small class="status" class:online=online>{name}{label}</small>}
+    }
+}
+
+pub fn tabs(current: RwSignal<usize>, labels: &'static [&'static str]) -> impl IntoView {
+    view! {<div class="prefs">{labels.iter().enumerate().map(|(i,l)|view!{
+        <button type="button" class:picked=move||current.get()==i aria-pressed=move||(current.get()==i).to_string() on:click=move |_|current.set(i)>{*l}</button>
+    }).collect_view()}</div>}
+}
+
 pub fn layout(p: Panel) -> impl IntoView {
     let light = RwSignal::new(
         window()
@@ -44,37 +76,54 @@ pub fn layout(p: Panel) -> impl IntoView {
             );
         }
     };
-    let filter = RwSignal::new(0usize);
-    let expanded = RwSignal::new(None);
+    let selected = RwSignal::new(String::new());
+    let tab = RwSignal::new(0usize);
+    let provider_tab = RwSignal::new(0usize);
+    // Refresh just the connection labels. Replacing the whole snapshot would
+    // destroy unfinished edits and input focus.
+    if let Ok(timer) = set_interval_with_handle(
+        move || {
+            if p.busy.get_untracked() || p.token.get_untracked().is_empty() {
+                return;
+            }
+            spawn_local(async move {
+                let token = p.token.get_untracked();
+                let result = p.request(json!({"op":"status"})).await;
+                if !p.busy.get_untracked() && p.token.get_untracked() == token {
+                    p.live.set(result.unwrap_or(Value::Null));
+                }
+            });
+        },
+        std::time::Duration::from_secs(20),
+    ) {
+        on_cleanup(move || timer.clear());
+    }
     view! {
-        <div id="layout" class:light=move ||light.get()>
-            <aside>
-                <div class="brand">{mark()}"Quip"</div>
-                <nav>{NAV.into_iter().enumerate().map(|(i,(name,d))|view!{
-                    {(i==3).then(||view!{<div class="section">"Configuración"</div>})}
-                    <button class:selected=move ||p.page.get()==name on:click=move |_|p.navigate(name)>{icon(d)}{name}</button>
+        <div class="desk" class:light=move ||light.get()>
+            <header class="top">
+                {mark()}
+                <nav class="nav" aria-label="Panel">{NAV.into_iter().map(|name|view!{
+                    <button class:selected=move||p.page.get()==name on:click=move |_|p.navigate(name)>{name}</button>
                 }).collect_view()}</nav>
-                <div class="foot"><div class="flex"><i class="dot" class:off=move||!yes(&p.data.get()["running"])></i>{move||if yes(&p.data.get()["running"]){"Servicio activo"}else{"Servicio detenido"}}</div>
-                <small>{move||if yes(&p.data.get()["public"]){"Vinculación pública"}else{"Instancia privada"}}</small></div>
-            </aside>
-            <main>
-                <header class="flex"><b>"Quip"</b><span>"/"</span>{move||p.page.get()}
-                    <button class="right flat" title="Actualizar" aria-label="Actualizar" on:click=move |_|p.act(json!({"op":"snapshot"}))>{icon("M20 11a8 8 0 1 0-2 7M20 4v7h-7")}</button>
-                    <button class="flat" title="Cambiar tema" aria-label="Cambiar tema" on:click=theme>{icon("M21 12a9 9 0 1 1-9-9 9 9 0 0 0 9 9Z")}</button>
-                    <button class="logout" on:click=move |_|p.act(json!({"op":"logout"}))>"Salir"</button>
-                </header>
-                <section>{move||{
-                    let data=p.data.get();
-                    if data.is_null(){return view!{<p>"Cargando configuración…"</p>}.into_any()}
-                    if !yes(&data["ready"]){return settings::page(p,"Inicio",&data).into_any()}
-                    match p.page.get(){
-                        "Conversaciones"=>chats::page(p,&data,filter,expanded).into_any(),
-                        "Resumen"=>overview(p,&data).into_any(),
-                        "Actividad"=>activity(p,&data).into_any(),
-                        page=>settings::page(p,page,&data).into_any()
-                    }
-                }}</section>
-            </main>
+                <div class="actions flex">
+                    <button on:click=move |_|p.act(json!({"op":"snapshot"}))>"Actualizar"</button>
+                    <button on:click=theme>{move||if light.get(){"Oscuro"}else{"Claro"}}</button>
+                    <button on:click=move |_|p.act(json!({"op":"logout"}))>"Salir"</button>
+                </div>
+            </header>
+            <main>{move||{
+                let data=p.data.get();
+                if data.is_null(){return view!{<p class="sheet">"Cargando configuración…"</p>}.into_any()}
+                let page=if yes(&data["ready"]){p.page.get()}else{"Inicio"};
+                if page=="Chats"{return chats::page(p,&data,tab,selected).into_any()}
+                let body=match page{
+                    "Resumen"=>overview(p,&data).into_any(),
+                    "Actividad"=>activity(p,&data).into_any(),
+                    "Proveedores"=>providers::page(p,&data["settings"],provider_tab).into_any(),
+                    _=>settings::page(p,page,&data).into_any()
+                };
+                view!{<section class="sheet">{body}</section>}.into_any()
+            }}</main>
             {move||{let v=p.dialog.get();(!v.is_null()).then(||invite(p,v))}}
         </div>
     }
@@ -86,22 +135,19 @@ fn overview(p: Panel, data: &Value) -> impl IntoView {
         .map(Vec::as_slice)
         .unwrap_or_default();
     let active = links.iter().filter(|v| yes(&v["active"])).count();
-    let services = [
-        ("Telegram", yes(&cfg["TELEGRAM_BOT_TOKEN"]), "Conexiones"),
-        ("Discord", yes(&cfg["DISCORD_BOT_TOKEN"]), "Conexiones"),
-        ("Traducción", cfg["AI_ENABLED"] == "true", "Proveedores"),
-    ];
+    let ai = cfg["AI_ENABLED"] == "true";
     view! {
         <div class="bar"><div><h1>"Resumen"</h1><p>"Estado de la instancia al actualizar el panel."</p></div><button class="primary" on:click=move |_|p.modal()>"＋ Vincular chat"</button></div>
         <article class="card pad"><h2>"Servicio de traducción"</h2>
-            <p>{if yes(&data["running"]){"Proceso en ejecución. Comprueba los tokens en Conexiones."}else{"El proceso se detuvo. Revisa los ajustes y vuelve a intentarlo."}}</p>
-            {services.into_iter().map(|(name,ready,page)|view!{
-                <div class="line"><strong>{name}</strong><span class="right">{if ready{"Configurado"}else{"Inactivo"}}</span><button on:click=move |_|p.navigate(page)>"Configurar"</button></div>
+            <p>{move||if yes(&p.live.get()["running"]){"Servicio en ejecución"}else{"Servicio detenido o sin conexión con el panel"}}</p>
+            {["Telegram","Discord"].into_iter().map(|name|view!{
+                <div class="line">{chats::badge(name=="Telegram")}<strong>{name}</strong>{bot_status(p,name=="Telegram")}<button class="right" on:click=move |_|p.navigate("Conexiones")>"Configurar"</button></div>
             }).collect_view()}
+            <div class="line"><strong>"Traducción"</strong>{if ai{providers::display(&text(&cfg["effective_model"]))}else{"Desactivada".into()}}<button class="right" on:click=move |_|p.navigate("Proveedores")>"Configurar"</button></div>
         </article>
         <article class="card pad"><h2>"Conversaciones vinculadas"</h2>
             <p>{format!("{} en total · {active} con traducción habilitada. Se necesitan un bot conectado y un proveedor activo para traducir.",links.len())}</p>
-            <button on:click=move |_|p.navigate("Conversaciones")>"Ver conversaciones"</button>
+            <button on:click=move |_|p.navigate("Chats")>"Ver conversaciones"</button>
         </article>
     }
 }

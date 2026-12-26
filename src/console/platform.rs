@@ -34,6 +34,84 @@ async fn discord_id(cfg: &AppConfig) -> Result<String> {
         .ok_or(Failure::Platform)?;
     Ok(id.into())
 }
+// Select credentials server-side. A draft URL from the browser must never
+// receive a stored key. Only the public OpenRouter catalog is anonymous.
+pub(super) async fn catalog(cfg: &AppConfig, slot: &str) -> Result<Vec<String>> {
+    let (url, key) = match slot {
+        "primary" => (cfg.translation_base_url.as_str(), cfg.translation_key()),
+        "base" => (cfg.ai_base_url.as_str(), cfg.openai_api_key.as_ref()),
+        "second" => (
+            cfg.translation_fallback_base_url.as_str(),
+            cfg.fallback_key(
+                &cfg.translation_fallback_base_url,
+                cfg.translation_fallback_api_key.as_ref(),
+            ),
+        ),
+        "third" => (
+            cfg.translation_fallback2_base_url.as_str(),
+            cfg.fallback_key(
+                &cfg.translation_fallback2_base_url,
+                cfg.translation_fallback2_api_key.as_ref(),
+            ),
+        ),
+        "public" => ("https://openrouter.ai/api/v1", None),
+        _ => return Err(Failure::Invalid),
+    };
+    if !crate::core::config::provider_url(url).is_some_and(|u| u.scheme() == "https") {
+        return Err(Failure::Input("El catálogo requiere una URL HTTPS válida."));
+    }
+    let mut request = transport::client().get(format!("{}/models", url.trim_end_matches('/')));
+    if let Some(key) = key {
+        request = request.bearer_auth(key.expose_secret());
+    } else if slot != "public" {
+        return Err(Failure::Input(
+            "Guarda la clave de este proveedor para consultar el catálogo.",
+        ));
+    }
+    let response = request.send().await.map_err(|_| Failure::Platform)?;
+    let bytes = transport::read_bounded(response, 8 * 1024 * 1024)
+        .await
+        .map_err(|_| Failure::Platform)?;
+    model_ids(&bytes)
+}
+
+fn model_ids(bytes: &[u8]) -> Result<Vec<String>> {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        data: Vec<Model>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Model {
+        id: Option<String>,
+    }
+    let data: Catalog = serde_json::from_slice(bytes).map_err(|_| Failure::Platform)?;
+    let mut ids: Vec<_> = data
+        .data
+        .into_iter()
+        .filter_map(|m| m.id)
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 200
+                && !id.contains(char::is_whitespace)
+                && !id.contains(char::is_control)
+        })
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() || ids.len() > 5000 {
+        return Err(Failure::Platform);
+    }
+    Ok(ids)
+}
+
+#[test]
+fn catalog_only_exposes_distinct_model_ids() {
+    let bytes =
+        br#"{"data":[{"id":"test/one","owner":"private"},{"id":"test/one"},{"id":"x\ny"},{}]}"#;
+    assert_eq!(model_ids(bytes).unwrap(), vec!["test/one"]);
+    assert!(model_ids(br#"{"error":"denied"}"#).is_err());
+}
+
 pub async fn check(cfg: &AppConfig, platform: &str) -> Result<&'static str> {
     match platform {
         "telegram" => {
@@ -59,24 +137,9 @@ pub async fn check(cfg: &AppConfig, platform: &str) -> Result<&'static str> {
             Ok("Discord reconoce el bot. Comprueba Message Content Intent en el portal.")
         }
         "provider" => {
-            let key = cfg
-                .translation_key()
-                .ok_or(Failure::Input("Falta la clave de traducción."))?;
-            let response = transport::client()
-                .get(format!(
-                    "{}/models",
-                    cfg.translation_base_url.trim_end_matches('/')
-                ))
-                .bearer_auth(key.expose_secret())
-                .send()
-                .await
-                .map_err(|_| Failure::Platform)?;
-            let data: Value = transport::provider_json(response)
-                .await
-                .map_err(|_| Failure::Platform)?;
-            if !data["data"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|m| m["id"] == cfg.translation_model))
+            if !catalog(cfg, "primary")
+                .await?
+                .contains(&cfg.translation_model)
             {
                 return Err(Failure::Input(
                     "No se encontró el modelo en el catálogo. Comprueba su identificador.",

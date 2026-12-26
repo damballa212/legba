@@ -223,6 +223,7 @@ pub async fn dispatch() -> Result<bool> {
         }
         Action::Run => {
             let mut runtime = Runtime {
+                presence: Default::default(),
                 store,
                 values,
                 child: None,

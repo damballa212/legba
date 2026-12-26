@@ -91,10 +91,13 @@ async fn call_whisper(
         .file_name("audio.wav")
         .mime_str("audio/wav")?;
 
-    let form = reqwest::multipart::Form::new()
+    let json_transcript = model == "gpt-transcribe" || model.starts_with("gpt-transcribe-");
+    let mut form = reqwest::multipart::Form::new()
         .text("model", model.to_owned())
-        .text("response_format", "text")
         .part("file", part);
+    if !json_transcript {
+        form = form.text("response_format", "text");
+    }
 
     let url = format!("{}/audio/transcriptions", base_url.trim_end_matches('/'));
 
@@ -112,6 +115,15 @@ async fn call_whisper(
     }
 
     let bytes = audio::read_bounded(resp, 128 * 1024).await?;
+    if json_transcript {
+        #[derive(serde::Deserialize)]
+        struct Transcript {
+            text: String,
+        }
+        return serde_json::from_slice::<Transcript>(&bytes)
+            .map(|t| t.text.trim().to_owned())
+            .map_err(|_| AppError::Discord("Invalid transcript".into()));
+    }
     std::str::from_utf8(&bytes)
         .map(|t| t.trim().to_owned())
         .map_err(|_| AppError::Discord("Invalid transcript".to_owned()))
@@ -354,6 +366,29 @@ mod tests {
         let result = service::translate(&config, None, &req).await.unwrap();
         assert_eq!(result.translated, "Привет, как дела?");
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn file_transcription_uses_only_the_text_from_gpt_transcribe() {
+        let (server, mut config) = provider(0).await;
+        config.whisper_model = "gpt-transcribe".into();
+        Mock::given(method("POST"))
+            .and(path("/audio/transcriptions"))
+            .and(|req: &wiremock::Request| {
+                let body = String::from_utf8_lossy(&req.body);
+                body.contains("gpt-transcribe") && !body.contains("response_format")
+            })
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "text":" Hola. ", "languages":[{"code":"es"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (audio, _, _) = pcm_to_ogg_opus(&[0; 12000], 24000).await.unwrap();
+        let (text, _) = transcribe_input(&config, AudioInput::Recording(audio), "audio/ogg")
+            .await
+            .unwrap();
+        assert_eq!(text, "Hola.");
     }
 
     #[tokio::test]

@@ -38,8 +38,20 @@ For an external database with only Docker installed, run `docker build -t quip-l
 2. Enter the one-use code from the private terminal within ten minutes. If needed, issue a replacement with `./quip access`. Create a unique operator password of at least 12 characters. A new login replaces the previous session. Session tokens stay in memory and expire after eight hours. Refreshing the page requires signing in again.
 3. With no database configured, enter a PostgreSQL URL for a dedicated database with migration rights. Approve initialization only after reviewing retention. An existing configured database cannot be redirected through the browser. A supplied database starts the worker automatically.
 4. Under **Conexiones**, enter a [Telegram](telegram-implementation.md#setup) or [Discord](discord.md#setup) bot token. Saving a new token checks its identity online. Run one consumer per token. Check Telegram group privacy and Discord Message Content Intent separately.
-5. Under **Proveedores**, enter the trusted HTTPS endpoint, model and key, and enable AI. The default is OpenRouter. The catalog check queries the provider for the translation model. It cannot confirm your balance or generation rights. Configure optional retries, voice and search only after reviewing [data sharing](privacy.md).
-6. Use **Conversaciones → Vincular chat** for one-time links and a QR code. Tell participants which services will receive their messages. The preview uses static examples. **Actividad** shows the last 24 hours of counts and latency. Refresh using the toolbar to see external changes.
+5. Under **Proveedores → Principal**, choose a provider and model, supply its key and enable AI. Choose **Personalizado** for another trusted HTTPS endpoint or **Otro modelo** to enter an exact ID. Configure optional retries, voice and search only after reviewing [data sharing](privacy.md).
+6. Use **Chats → Vincular chat** for one-time links and a QR code. Tell participants which services will receive their messages. The preview uses static examples. **Actividad** shows the last 24 hours of counts and latency. Refresh using the toolbar to see external changes.
+
+**Connection status.** The panel refreshes status every 20 seconds. A running worker reports successful Telegram polling or Discord gateway activity over a private pipe. Reports expire after 95 seconds. Legacy Telegram webhooks are shown separately. A connected bot may have zero linked chats. The panel shows platform IDs because the link records do not store group titles.
+
+**Which model is used?** The heading shows the saved primary model for translations and replies. Each explicit `TRANSLATION_*` value takes precedence over its base value in **Avanzado**. Keys can only be inherited for the same origin. **Respaldos** contains the two optional retries. Per-chat provider selection can override automatic routing. **Cambiar** edits a saved credential. Changing a destination requires entering its key again or removing the old key.
+
+**Catalog.** The shortcuts are suggestions. **Consultar catálogo** loads a searchable list on demand. OpenRouter has a public list. Other endpoints use saved HTTPS settings and their own credentials. **Verificar modelo guardado** checks membership in the saved provider's list. Neither action sends chat messages or proves that a model supports this request type, has available credit or grants generation access.
+
+OpenAI shortcuts include GPT-6.3 Astra and GPT-6.2 Sol. These models require at least low reasoning effort. Quip uses low even if the saved preference is off. See [OpenAI reasoning settings](https://developers.openai.com/api/docs/guides/reasoning). For recorded voice notes choose [GPT-Transcribe](https://developers.openai.com/api/docs/guides/speech-to-text) under **Voz y búsqueda**. Audio and text providers are configured independently. Changing the audio destination can change costs and data sharing.
+
+Choose **Medio** (`TRANSLATION_REASONING_EFFORT=medium`) to use medium reasoning for both primary translations and bilingual answers. Backups continue to use low effort. With reasoning disabled, bilingual answers retain low effort.
+
+The Discord and Telegram marks are from [Simple Icons](https://simpleicons.org/). The panel embeds them locally.
 
 For native diagnostics and terminal invitations, use the appropriate commands below. `doctor` validates settings locally. `--online` checks configured bot identities. `--provider` checks the model catalog. A bare `invite` without `--link` produces only the private code.
 

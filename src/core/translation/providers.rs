@@ -62,8 +62,9 @@ impl<'a> Providers<'a> {
         &self,
         messages: &[Value],
         languages: [&str; 2],
+        effort: &'static str,
     ) -> Result<(Value, String), AppError> {
-        self.run(messages, Task::Chat, |raw| {
+        self.run(messages, Task::Chat(effort), |raw| {
             let invalid = || AppError::Discord("Invalid bilingual chat output".to_owned());
             let reply: Value = serde_json::from_str(&raw).map_err(|_| invalid())?;
             if languages
@@ -122,6 +123,7 @@ impl<'a> Providers<'a> {
                 );
                 let attempt = match task {
                     Task::Translation(_) if index > 0 => Task::Translation("low"),
+                    Task::Chat(_) if index > 0 => Task::Chat("low"),
                     _ => task,
                 };
                 match request(*slot, target.0, protocol, messages, attempt)
@@ -178,7 +180,26 @@ pub fn is_gemini_model(model: &str) -> bool {
 }
 
 fn is_reasoning_model(model: &str) -> bool {
-    model.starts_with("gpt-5") || model.starts_with("o3") || model.starts_with("o4")
+    model.starts_with("gpt-5")
+        || model.starts_with("o3")
+        || model.starts_with("o4")
+        || model
+            .strip_prefix("openai/")
+            .unwrap_or(model)
+            .starts_with("gpt-6")
+}
+
+fn reasoning_effort(model: &str, task: Task) -> &'static str {
+    match task {
+        Task::Translation("medium") | Task::Chat("medium") => "medium",
+        Task::Translation("none") if !requires_reasoning(model) => "none",
+        _ => "low",
+    }
+}
+
+fn requires_reasoning(model: &str) -> bool {
+    let id = model.strip_prefix("openai/").unwrap_or(model);
+    id.starts_with("gpt-6") && (id.contains("-astra") || id.contains("-sol"))
 }
 
 pub fn to_gemini_contents(messages: &[Value]) -> (String, Vec<Value>) {
@@ -262,7 +283,7 @@ pub async fn call_model(
         base_url,
         api_key,
     }])
-    .run(messages, Task::Chat, Ok)
+    .run(messages, Task::Chat("low"), Ok)
     .await
     .map(|(raw, _)| raw)
 }
@@ -276,7 +297,7 @@ fn invalid_endpoint() -> AppError {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Task {
-    Chat,
+    Chat(&'static str),
     Translation(&'static str),
 }
 
@@ -358,10 +379,7 @@ async fn request(
             "model": model,
             "messages": to_reasoning_messages(messages),
             "max_completion_tokens": 2000,
-            "reasoning_effort": match task {
-                Task::Translation(effort) => effort,
-                Task::Chat => "low",
-            },
+            "reasoning_effort": reasoning_effort(model, task),
         })
     } else {
         serde_json::json!({

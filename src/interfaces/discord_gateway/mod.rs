@@ -66,13 +66,17 @@ pub async fn run(state: AppState) -> AppResult<()> {
         let event = match item {
             Ok(event) => event,
             Err(_) => {
+                crate::core::logging::connection("discord", false, None);
                 warn!("gateway receive error");
                 continue;
             }
         };
 
         match event {
+            Event::GatewayHeartbeatAck => crate::core::logging::connection("discord", true, None),
+            Event::GatewayClose(_) => crate::core::logging::connection("discord", false, None),
             Event::Ready(ready) => {
+                crate::core::logging::connection("discord", true, Some(&ready.user.name));
                 runtime.permissions.clear();
                 *runtime
                     .bot_user_id

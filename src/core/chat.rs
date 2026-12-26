@@ -137,7 +137,13 @@ pub async fn answer_with_search(
 
     let started_at = Instant::now();
 
-    let (parsed, model_used) = providers.chat(&messages, [&a_code, &b_code]).await?;
+    let (parsed, model_used) = providers
+        .chat(
+            &messages,
+            [&a_code, &b_code],
+            config.translation_reasoning_effort,
+        )
+        .await?;
 
     info!(
         model = %model_used,
