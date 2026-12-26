@@ -28,6 +28,11 @@ async fn poll_with_client(state: AppState, client: TelegramClient) -> AppResult<
             client.updates(offset).await
         }
         .await;
+        crate::core::logging::connection(
+            "telegram",
+            result.is_ok(),
+            state.telegram_bot_username.as_deref(),
+        );
         match result {
             Err(err @ AppError::Config(_)) => return Err(err),
             Err(_) => {

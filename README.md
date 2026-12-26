@@ -30,11 +30,11 @@ For a fresh local database, use Bash, stable Rust with Cargo and local Docker Co
 ./quip docker
 ```
 
-Open **http://127.0.0.1:8787**. Enter the one-time code from your private terminal and create a password. In **Conexiones** add a bot token. Under **Proveedores** configure a trusted text provider, check its model and enable translation. Set spending limits with the provider. The preview uses built-in examples and works without credentials.
+Open **http://127.0.0.1:8787**. Enter the one-time code from your private terminal and create a password. In **Conexiones** add a bot token. Check its connection in **Chats** even before linking a group. Under **Proveedores → Principal**, choose OpenAI, OpenRouter or a trusted compatible service, select a model, add its key and enable translation. Set spending limits with the provider. The preview uses built-in examples and works without credentials.
 
 Already have PostgreSQL? Follow the [native build steps](docs/setup.md#native-panel), then run `./quip setup`. Use one installation path per instance. Keep the panel private.
 
-| Platform | Choose **Conversaciones → Vincular chat** |
+| Platform | Choose **Chats → Vincular chat** |
 | --- | --- |
 | [Telegram](docs/telegram-implementation.md) | Open the group link as an administrator. Review group privacy before translating ordinary messages. |
 | [Discord](docs/discord.md) | Enable Message Content Intent, install the bot and use `/setup code:…` in the target channel as a server admin. |
@@ -77,7 +77,7 @@ Enable the translation API under `/guilds` with `API_ADMIN_TOKEN` via a bearer t
 
 Enable AI and configure a text provider to translate in any mode. Set boolean switches to `true` or `false` or omit them. Blank optional credentials count as absent. Startup checks the bind address and port, required platform credentials and primary translation endpoint and key when AI is enabled. With AI enabled, each configured fallback model or voice URL also needs a valid endpoint and matching credentials at startup. Quip cannot verify account access, model support or remaining credit locally. Health alone does not check delivery.
 
-`APP_HOST` defaults to `127.0.0.1`. Review any deployment that relies on a different bind address. `APP_PORT` takes precedence over `PORT` and defaults to 8080. Set `RUST_LOG` to control logging. The default log level is `info` and the default model is `openai/gpt-4o-mini`.
+`APP_HOST` defaults to `127.0.0.1`. Review any deployment that relies on a different bind address. `APP_PORT` takes precedence over `PORT` and defaults to 8080. Set `RUST_LOG` to control logging. The default log level is `info`. The panel requires an explicit model when enabling AI. Existing direct worker installations that omit both model settings retain the legacy `openai/gpt-4o-mini` fallback.
 
 On upgrade, retain the existing database and check [retention and rollback](docs/privacy.md#rollback) before starting. Keep the old token names. Set explicit voice URLs to keep using voice. The old unused transcription fallback setting has no effect. Text providers share an HTTP pool with a 15-second deadline across distinct model attempts. Missing or malformed JSON can advance to the next configured fallback.
 

@@ -48,6 +48,10 @@ enum Action {
         fields: Settings,
     },
     Restart,
+    Status,
+    Catalog {
+        slot: String,
+    },
     Check {
         service: String,
     },
@@ -113,6 +117,14 @@ async fn call(
     let mut runtime = panel.runtime.lock().await;
     let notice = match action {
         Action::Snapshot => return runtime.snapshot().await.map(Json),
+        Action::Status => return runtime.status().map(Json),
+        Action::Catalog { slot } => {
+            let cfg = settings::parse(&runtime.values)?;
+            drop(runtime);
+            return Ok(Json(
+                json!({"models": platform::catalog(&cfg, &slot).await?}),
+            ));
+        }
         Action::Save { fields } => {
             runtime.save(fields).await?;
             "Configuración guardada. Reconectando el servicio…".into()
@@ -287,6 +299,7 @@ mod tests {
         let store = Store(dir.path().into());
         let app = router(
             Runtime {
+                presence: Default::default(),
                 store: store.clone(),
                 values: Settings::new(),
                 db: None,
@@ -295,6 +308,15 @@ mod tests {
             8787,
         );
         let snapshot = json!({"op":"snapshot"});
+        for request in [
+            json!({"op":"status"}),
+            json!({"op":"catalog","slot":"public"}),
+        ] {
+            assert_eq!(
+                send(&app, HOST, "", request).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+        }
         for host in ["untrusted.invalid:8787", "localhost:8787"] {
             assert_eq!(
                 send(&app, host, "", snapshot.clone()).await.0,
@@ -322,6 +344,10 @@ mod tests {
         let second = send(&app, HOST, "", login).await.1;
         let old = first["session"].as_str().unwrap();
         let session = second["session"].as_str().unwrap();
+        assert_eq!(
+            send(&app, HOST, session, json!({"op":"status"})).await.1,
+            json!({"running":false,"bots":{}})
+        );
         assert_eq!(
             send(&app, HOST, old, snapshot.clone()).await.0,
             StatusCode::UNAUTHORIZED

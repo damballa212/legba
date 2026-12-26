@@ -3,6 +3,7 @@ use leptos::{prelude::*, task::spawn_local};
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, prelude::wasm_bindgen};
 mod chats;
+mod providers;
 mod settings;
 mod shell;
 type Data = RwSignal<Value>;
@@ -11,6 +12,7 @@ type Data = RwSignal<Value>;
 struct Panel {
     token: RwSignal<String>,
     data: Data,
+    live: Data,
     notice: RwSignal<String>,
     busy: RwSignal<bool>,
     page: RwSignal<&'static str>,
@@ -37,12 +39,10 @@ fn form(ev: web_sys::SubmitEvent) -> web_sys::FormData {
         .unchecked_into::<web_sys::HtmlFormElement>();
     web_sys::FormData::new_with_form(&target).unwrap()
 }
-fn icon(d: &'static str) -> impl IntoView {
-    view! {<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d=d/></svg>}
-}
 fn mark() -> impl IntoView {
-    view! {<svg class="logo" viewBox="0 0 36 36" aria-hidden="true"><path fill="currentColor" d="M18 1C8 1 1 8 1 17s7 16 17 16c3 0 6-.6 8-1.8l8 3-2.6-8C33.7 23 35 20 35 17 35 8 28 1 18 1"/><path stroke="#24183c" stroke-width="3.6" stroke-linecap="round" d="M11 15v4m7-9v14m7-10v6"/></svg>}
+    view! {<span class="logo" role="img" aria-label="Quip" inner_html=include_str!("art/word.svg")></span>}
 }
+const TALK: &str = include_str!("art/talk.svg");
 
 impl Panel {
     fn navigate(self, page: &'static str) {
@@ -73,6 +73,7 @@ impl Panel {
     fn clear(self) {
         self.token.set(String::new());
         self.dialog.set(Value::Null);
+        self.live.set(Value::Null);
         self.data.set(Value::Null);
     }
     async fn execute(self, body: Value) -> Result<(), String> {
@@ -86,7 +87,7 @@ impl Panel {
             "login" => {
                 self.token.set(text(&result["session"]));
                 self.registered.set(Some(true));
-                self.navigate("Conversaciones");
+                self.navigate("Chats");
             }
             "invite" => {
                 self.dialog.set(result);
@@ -97,6 +98,7 @@ impl Panel {
                 return Ok(());
             }
             "snapshot" => {
+                self.live.set(result["status"].clone());
                 self.data.set(result);
                 return Ok(());
             }
@@ -104,7 +106,9 @@ impl Panel {
                 self.notice.set(text(&result["notice"]));
             }
         }
-        self.data.set(self.request(json!({"op":"snapshot"})).await?);
+        let snapshot = self.request(json!({"op":"snapshot"})).await?;
+        self.live.set(snapshot["status"].clone());
+        self.data.set(snapshot);
         Ok(())
     }
     fn act(self, body: Value) {
@@ -147,19 +151,36 @@ fn login(p: Panel, registered: bool) -> impl IntoView {
         }
         p.act(json!({"op":"login","password":password,"code":field(&data,"code")}))
     };
+    let help = RwSignal::new(false);
     view! {
-        <div class="gate">
-            <form on:submit=submit class="login card">
-                <div class="brand">{mark()}"Quip"</div>
-                <h1>{if registered{"Accede al panel"}else{"Configura tu panel"}}</h1>
-                <p>{if registered{"Gestiona tus conversaciones y proveedores."}else{"Crea la contraseña del operador. El código inicial aparece en la terminal y caduca en 10 minutos."}}</p>
-                {(!registered).then(||view!{<label>"Código inicial"<input required autocomplete="off" name="code" placeholder="Código de un uso"/></label>})}
-                <label>"Contraseña"<input name="password" type="password" required minlength="12" maxlength="256" autocomplete=if registered{"current-password"}else{"new-password"} placeholder="Al menos 12 caracteres"/></label>
-                {(!registered).then(||view!{<label>"Repite la contraseña"<input type="password" name="repeat" required autocomplete="new-password"/></label>})}
-                <button class="primary" disabled=move||p.busy.get()>{if registered{"Entrar"}else{"Crear acceso"}}</button>
-                <small>"Panel privado de esta instalación"</small>
-            </form>
-        </div>
+        <main class="enter">
+            <div class="print">
+                <div class="flex between">{mark()}<span class="mono">"Discord  /  Telegram"</span></div>
+                <div class="hero" aria-hidden="true" inner_html=TALK></div>
+                <div class="sentence">
+                    <div><span class="mono">"ES"</span>"¿Jugamos?"</div>
+                    <div><span class="mono">"EN"</span>"Wanna play?"</div>
+                </div>
+            </div>
+            <div class="start"><form on:submit=submit class="login">
+                <div class="landing-label mono">{if registered{"Panel privado"}else{"Primer acceso"}}</div>
+                <h1>{if registered{"Entra en Quip"}else{"Crea tu contraseña"}}</h1>
+                <p class="lead">{if registered{"Usa la contraseña de esta instalación."}else{"Introduce el código que generaste en el servidor. Caduca en 10 minutos."}}</p>
+                {(!registered).then(||view!{
+                    <div class="flex between">
+                        <label for="code">"Código inicial"</label>
+                        <button type="button" class="help" aria-expanded=move||help.get().to_string() on:click=move |_|help.update(|v|*v= !*v)>"¿Dónde está?"</button>
+                    </div>
+                    <p class="notice" hidden=move||!help.get()>"Ejecuta "<code>"legba access"</code>" en la terminal privada del servidor para generar un código de un solo uso."</p>
+                    <input required id="code" autocomplete="off" name="code" placeholder="Código de un solo uso"/>
+                })}
+                <label class="field">"Contraseña"<input name="password" type="password" required minlength="12" maxlength="256" autocomplete=if registered{"current-password"}else{"new-password"} placeholder="Mínimo 12 caracteres"/></label>
+                {(!registered).then(||view!{<label class="field">"Repite la contraseña"<input type="password" name="repeat" required autocomplete="new-password"/></label>})}
+                <button class="cta long" type="submit" disabled=move||p.busy.get()>{if registered{"Entrar"}else{"Crear acceso"}}
+                    <svg class="arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h19m-8-8 8 8-8 8"/></svg>
+                </button>
+            </form></div>
+        </main>
     }
 }
 
@@ -168,9 +189,10 @@ pub fn run() {
     leptos::mount::mount_to_body(|| {
         let p = Panel {
             token: RwSignal::new(String::new()),
+            live: RwSignal::new(Value::Null),
             data: RwSignal::new(Value::Null),
             busy: RwSignal::new(false),
-            page: RwSignal::new("Conversaciones"),
+            page: RwSignal::new("Chats"),
             notice: RwSignal::new(String::new()),
             dialog: RwSignal::new(Value::Null),
             registered: RwSignal::new(None),
