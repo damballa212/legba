@@ -14,7 +14,7 @@ Quip helps people who speak different languages follow the same conversation in 
 
 **Translation history is off by default.** Quip still sends content to configured providers and records translation metadata. Review [data sharing, retention and rollback](docs/privacy.md) before enabling AI or upgrading an existing database.
 
-One Rust process serves HTTP and optionally runs the Discord Gateway. The platforms share translation and chat logic. Discord administration is experimental and disabled by default.
+One Rust process serves HTTP and optionally runs the Discord Gateway. The platforms share translation and chat logic. Quip needs no permission to manage roles or channels.
 
 ## Quickstart
 
@@ -79,7 +79,7 @@ Enable AI and configure a text provider to translate in any mode. Set boolean sw
 
 On upgrade, retain the existing database and check [retention and rollback](docs/privacy.md#rollback) before starting. Keep the old token names. Set explicit voice URLs to keep using voice. The old unused transcription fallback setting has no effect. Text providers share an HTTP pool with a 15-second deadline across distinct model attempts. Missing or malformed JSON can advance to the next configured fallback.
 
-**Experimental administration** includes server structure, audits, agent, plans and administrative AI routes. They return 404 by default, even with a valid API token. Leave `DISCORD_ADMIN_ENABLED=false` until the separate administration review is complete. For isolated compatibility tests, build with `cargo build --locked --features discord-admin`. Enabling administration on a standard build fails at startup. The routes require `DISCORD_ADMIN_ENABLED=true`, `DISCORD_BOT_TOKEN`, `API_ADMIN_TOKEN` and [proof of the guild owner’s identity](docs/admin-auth.md). Use `DISCORD_GATEWAY_ENABLED=false` to avoid starting a listener on Discord. Revert the admin switch and restart to remove these routes. This keeps existing plans and audit data in PostgreSQL. The regular transcription routes never publish to Discord. To request Discord speech delivery, use the owner-only [transcribe-and-post route](docs/admin-auth.md#speech-delivery).
+Upgrading from a build with server management? See the [migration notes](docs/deployment.md#upgrading-from-older-builds). The private translation API keeps its existing token name and never publishes to Discord.
 
 ## Voice requirements
 
@@ -142,7 +142,7 @@ Quip is the product name. See the [name review](docs/identity.md) before distrib
 
 Use stable Rust with rustfmt and Clippy, Python 3.10+, cargo-audit 0.23.0, FFmpeg with libopus and an empty **disposable** PostgreSQL database. Supply `TEST_DATABASE_URL` in the shell. Tests run migrations and write sample data. They never fall back to the application's `DATABASE_URL`.
 
-Run [`./verify.sh`](./verify.sh) for formatting, compilation, strict Clippy, PR and documentation tests, default build smoke tests, the full Rust suite with `discord-admin` and [dependency review](docs/dependency-review.md). CI uses the same script with an ephemeral PostgreSQL 17 service. The three live provider tests remain opt-in and require dedicated credentials.
+Run [`./verify.sh`](./verify.sh) for formatting, compilation, strict Clippy, PR and documentation tests, the Rust suite and [dependency review](docs/dependency-review.md). CI uses the same script with an ephemeral PostgreSQL 17 service. The three live provider tests remain opt-in and require dedicated credentials.
 
 Link a [roadmap](https://github.com/damballa212/legba/issues/1) task or another [tracked issue](CONTRIBUTING.md) and include the completed [checklist](.github/PULL_REQUEST_TEMPLATE.md). List additional task IDs in the description. The checklist job checks structure and completion. Reviewers verify the evidence.
 

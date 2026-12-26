@@ -24,66 +24,12 @@ pub fn build_router(state: AppState) -> Router {
         .is_some_and(|token| !token.expose_secret().trim().is_empty())
     {
         let protected = translation_routes().route_layer(axum::middleware::from_fn(bound_api));
-        #[cfg(feature = "discord-admin")]
-        let protected = if config.discord_admin_enabled && state.discord.is_some() {
-            protected.merge(discord_admin_routes().route_layer(from_fn_with_state(
-                state.clone(),
-                crate::core::auth::discord::require_owner,
-            )))
-        } else {
-            protected
-        };
         router = router.merge(protected.route_layer(from_fn_with_state(
             state.clone(),
             crate::core::auth::require_admin_api_key,
         )));
     }
     router.with_state(state)
-}
-
-#[cfg(feature = "discord-admin")]
-fn discord_admin_routes() -> Router<AppState> {
-    use crate::interfaces::http::{agent, ai, audit, guilds, plans};
-    Router::new()
-        .route(
-            "/guilds/{guild_id}/structure",
-            get(guilds::get_guild_structure),
-        )
-        .route("/guilds/{guild_id}/audit", post(guilds::audit_guild))
-        .route("/guilds/{guild_id}/audit-logs", get(audit::get_audit_logs))
-        .route("/guilds/{guild_id}/plans", post(plans::create_plan))
-        .route("/guilds/{guild_id}/plans/{plan_id}", get(plans::get_plan))
-        .route(
-            "/guilds/{guild_id}/plans/{plan_id}/dry-run",
-            post(plans::dry_run),
-        )
-        .route(
-            "/guilds/{guild_id}/plans/{plan_id}/confirm",
-            post(plans::confirm_plan),
-        )
-        .route(
-            "/guilds/{guild_id}/plans/{plan_id}/apply",
-            post(plans::apply_plan),
-        )
-        .route(
-            "/guilds/{guild_id}/plans/{plan_id}/rollback",
-            post(plans::rollback),
-        )
-        .route(
-            "/guilds/{guild_id}/plans/generate",
-            post(plans::generate_plan),
-        )
-        // Plans — Ask (natural language)
-        .route("/guilds/{guild_id}/plans/ask", post(plans::ask_plan))
-        .route(
-            "/guilds/{guild_id}/ai/analyze-audit",
-            post(ai::analyze_audit),
-        )
-        .route(
-            "/guilds/{guild_id}/transcribe-and-post",
-            post(transcribe::transcribe).layer(axum::middleware::from_fn(bound_api)),
-        )
-        .route("/guilds/{guild_id}/agent", post(agent::run_agent))
 }
 
 fn translation_routes() -> Router<AppState> {
@@ -123,23 +69,8 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    #[cfg(feature = "discord-admin")]
     #[tokio::test]
-    async fn api_auth_precedes_discord_path_extraction() {
-        // Invalid UTF-8 would fail the Path extractor if the inner layer ran first.
-        let request = Request::get("/guilds/%FF/structure")
-            .body(Body::empty())
-            .unwrap();
-        let response = build_router(AppState::for_tests())
-            .oneshot(request)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[cfg(feature = "discord-admin")]
-    #[tokio::test]
-    async fn api_key_alone_cannot_access_admin_handlers() {
+    async fn removed_server_management_routes_return_404_even_with_credentials() {
         let router = build_router(AppState::for_tests());
         for (method, path) in [
             ("GET", "structure"),
@@ -161,21 +92,11 @@ mod tests {
                 .method(method)
                 .uri(format!("/guilds/1/{path}"))
                 .header("x-api-key", "test-admin-token")
+                .header("x-discord-access-token", "fixture")
                 .body(Body::empty())
                 .unwrap();
             let response = router.clone().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
         }
-    }
-
-    #[tokio::test]
-    async fn disabled_admin_routes_are_absent() {
-        let mut state = AppState::for_tests();
-        state.config.discord_admin_enabled = false;
-        let request = Request::get("/guilds/1/structure")
-            .body(Body::empty())
-            .unwrap();
-        let response = build_router(state).oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }

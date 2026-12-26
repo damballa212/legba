@@ -6,17 +6,17 @@
 
 - Discord and Telegram share translation rules and keep the original message. Conversations support a language pair, extra source languages on Discord, [profiles and glossary terms](profiles.md). New conversations default to neutral tone. Previously saved channels and chats can retain a legacy profile.
 - The new `!quip` prefix supports `help` and `ayuda`. The legacy prefix remains available. [Telegram](telegram-implementation.md) supports configurable initial languages and standalone mentions.
-- [HTTP speech delivery](admin-auth.md#speech-delivery) now requires an explicit owner-authorized request. Ordinary transcription never posts to Discord.
+- The HTTP transcription endpoints return data to the caller. Optional voice replies remain available inside Discord and Telegram.
 - Mention replies, search, transcription and speech are optional. Voice providers now require explicit endpoint URLs. Cross-origin provider routes require separate keys.
 - Translation history defaults to off. A retention sweep covers conversation records and written reply tracking. A bounded queue limits concurrent work.
-- Quip keeps the [Legba executable and health identifiers](../README.md#legba-compatibility). Experimental Discord administration defaults to off.
+- Quip keeps the [Legba executable and health identifiers](../README.md#legba-compatibility).
 
 ## Upgrade changes
 
 - Review [operations and restore steps](deployment.md). HTTP and the development database now bind to loopback by default. Compose requires `POSTGRES_PASSWORD`. With AI enabled, invalid configured fallback and voice routes stop startup.
-- The standard binary excludes Discord administration. Only a build with `--features discord-admin` accepts `DISCORD_ADMIN_ENABLED=true`. Migration history remains shared. Review [owner checks and plan restrictions](admin-auth.md) before isolated testing.
+- Discord server management has been removed, including the agent, audits, plans, role and channel changes, and `transcribe-and-post`. Former routes return 404. Remove obsolete build flags and follow the [upgrade notes](deployment.md#upgrading-from-older-builds) for legacy records.
 - Discord now accepts configurable default languages and processes ordinary text alongside the first audio attachment. Telegram translates voice captions and separates explicit [forum topics](telegram-implementation.md#scope-and-limits). Older chat history stays at chat level. Both platforms split long bilingual replies.
-- HTTP translation and chat now limit trimmed input to 16 KiB. Check [route contracts](http.md). Rust consumers should review removed helpers, including `ActorContext`, `authorize_operation` and `create_ai_client`, feature-gated modules and changes to Telegram message types before upgrading.
+- HTTP translation and chat now limit trimmed input to 16 KiB. Check [route contracts](http.md). Rust consumers should review removed helpers, including `ActorContext`, `authorize_operation` and `create_ai_client`, server management modules and changes to Telegram message types before upgrading.
 
 ## Risks and limits
 
@@ -34,7 +34,7 @@ Use stable Rust, Cargo, cached locked dependencies and an isolated local Postgre
 
 ```sh
 cargo build --frozen --bin legba
-APP_HOST=127.0.0.1 APP_PORT=8080 AI_ENABLED=false HISTORY_ENABLED=false DISCORD_ADMIN_ENABLED=false cargo run --frozen --bin legba
+APP_HOST=127.0.0.1 APP_PORT=8080 AI_ENABLED=false HISTORY_ENABLED=false cargo run --frozen --bin legba
 ```
 
 3. From another terminal, run `curl --noproxy '*' -fsS http://127.0.0.1:8080/health`. Expect `{"status":"ok","service":"legba"}`. This checks HTTP liveness only. Stop the foreground process with Ctrl+C.

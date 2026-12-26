@@ -8,7 +8,5 @@ cargo fmt --all -- --check
 cargo check --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings
 python3 -B -m unittest discover -s tests -p 'test_*.py'
-cargo test --locked --test modes --test phase1
-cargo clippy --locked --all-features --all-targets -- -D warnings
-cargo test --locked --all-features
+cargo test --locked
 ./scripts/audit.sh

@@ -5,9 +5,9 @@ Quip translates messages in server channels after an administrator enables trans
 ## Setup
 
 1. Create a Discord application and bot. Enable **Message Content Intent** in the Developer Portal. Install the bot on the server with the `bot` scope.
-2. Limit the bot to a test channel. Grant **View Channel**, **Read Message History**, **Send Messages** and **Embed Links**. Add **Send Messages in Threads** only for threads. Leave **Administrator** and **Manage Messages** off.
+2. Limit the bot to a test channel. Grant **View Channel**, **Read Message History**, **Send Messages** and **Embed Links**. Add **Send Messages in Threads** only for threads. Leave **Administrator**, **Manage Channels**, **Manage Roles** and **Manage Messages** off.
 3. Follow the [local setup](../README.md#quickstart) with stable Rust, Cargo and PostgreSQL. Keep the generated or existing `.env` private.
-4. Set `DISCORD_BOT_TOKEN` and `DISCORD_GATEWAY_ENABLED=true`. Leave `DISCORD_ADMIN_ENABLED=false`, `API_ADMIN_TOKEN` unset and Telegram settings empty for Discord alone.
+4. Set `DISCORD_BOT_TOKEN` and `DISCORD_GATEWAY_ENABLED=true`. Leave `API_ADMIN_TOKEN` unset and Telegram settings empty for Discord alone.
 5. Configure text below, then run `cargo run --locked`. Startup applies migrations. Restart after environment changes.
 
 ## Providers and spending

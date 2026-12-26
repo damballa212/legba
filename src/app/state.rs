@@ -1,11 +1,6 @@
 use sqlx::{Pool, Postgres};
 
-use crate::core::{
-    config::AppConfig,
-    discord::DiscordClient,
-    errors::{AppError, AppResult},
-    work::Work,
-};
+use crate::core::{config::AppConfig, discord::DiscordClient, errors::AppResult, work::Work};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -47,12 +42,6 @@ impl AppState {
         })
     }
 
-    pub fn discord_client(&self) -> AppResult<&DiscordClient> {
-        self.discord
-            .as_ref()
-            .ok_or_else(|| AppError::Config("Discord is not configured".to_owned()))
-    }
-
     pub fn for_tests() -> Self {
         let config = AppConfig::from_pairs([
             ("APP_HOST", "127.0.0.1"),
@@ -62,14 +51,6 @@ impl AppState {
                 "postgres://postgres:postgres@localhost:5432/legba",
             ),
             ("DISCORD_BOT_TOKEN", "test-token"),
-            (
-                "DISCORD_ADMIN_ENABLED",
-                if cfg!(feature = "discord-admin") {
-                    "true"
-                } else {
-                    "false"
-                },
-            ),
             ("API_ADMIN_TOKEN", "test-admin-token"),
             ("RUST_LOG", "info"),
         ])

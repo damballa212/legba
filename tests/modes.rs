@@ -11,7 +11,6 @@ use tower::ServiceExt;
 
 const DISCORD: (&str, &str) = ("DISCORD_BOT_TOKEN", "discord");
 const API: (&str, &str) = ("API_ADMIN_TOKEN", "api");
-const ADMIN: (&str, &str) = ("DISCORD_ADMIN_ENABLED", "true");
 const TELEGRAM: (&str, &str) = ("TELEGRAM_BOT_TOKEN", "telegram");
 const SECRET: (&str, &str) = ("TELEGRAM_WEBHOOK_SECRET", "webhook");
 
@@ -42,7 +41,6 @@ fn blank_optional_tokens_are_absent() {
 fn flags_require_boolean_values() {
     for name in [
         "DISCORD_GATEWAY_ENABLED",
-        "DISCORD_ADMIN_ENABLED",
         "AI_ENABLED",
         "HISTORY_ENABLED",
         "TELEGRAM_ALLOW_ALL_CHATS",
@@ -86,8 +84,6 @@ fn partial_integrations_are_rejected() {
         vec![SECRET],
         vec![TELEGRAM, (SECRET.0, " ")],
         vec![SECRET, (TELEGRAM.0, "")],
-        vec![ADMIN, API],
-        vec![ADMIN, DISCORD],
         vec![("DISCORD_GATEWAY_ENABLED", "true")],
     ] {
         assert!(config(&settings).is_err());
@@ -136,7 +132,7 @@ async fn bot_modes_keep_http_routes_independent() {
             let cfg = config(&settings).unwrap();
             assert_eq!(cfg.discord_gateway_enabled, discord);
             let state = AppState::for_tests_with_config(cfg).unwrap();
-            assert_eq!(state.discord_client().is_ok(), discord);
+            assert_eq!(state.discord.is_some(), discord);
             let app = build_router(state);
             assert_eq!(
                 post(&app, "/telegram/webhook").await,
@@ -156,26 +152,19 @@ async fn bot_modes_keep_http_routes_independent() {
 }
 
 #[tokio::test]
-async fn api_token_enables_translation_and_discord_admin_requires_opt_in() {
+async fn api_token_enables_only_conversation_routes() {
     for settings in [
         vec![API],
         vec![API, DISCORD],
-        vec![API, DISCORD, ADMIN, ("DISCORD_GATEWAY_ENABLED", "false")],
+        // A stale environment from an earlier deployment must not restore any removed route.
+        vec![
+            API,
+            DISCORD,
+            ("DISCORD_ADMIN_ENABLED", "true"),
+            ("DISCORD_GATEWAY_ENABLED", "false"),
+        ],
     ] {
-        let admin = settings.contains(&ADMIN);
-        if admin && !cfg!(feature = "discord-admin") {
-            assert!(
-                config(&settings)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("--features discord-admin")
-            );
-            continue;
-        }
         let cfg = config(&settings).unwrap();
-        if admin {
-            assert!(!cfg.discord_gateway_enabled);
-        }
         let app = build_router(AppState::for_tests_with_config(cfg).unwrap());
         for route in ["translate", "chat", "transcribe", "transcribe-live"] {
             assert_eq!(
@@ -183,14 +172,7 @@ async fn api_token_enables_translation_and_discord_admin_requires_opt_in() {
                 StatusCode::UNAUTHORIZED
             );
         }
-        assert_eq!(
-            post(&app, "/guilds/1/plans").await,
-            if admin {
-                StatusCode::UNAUTHORIZED
-            } else {
-                StatusCode::NOT_FOUND
-            }
-        );
+        assert_eq!(post(&app, "/guilds/1/plans").await, StatusCode::NOT_FOUND);
     }
 }
 
@@ -204,7 +186,6 @@ fn example_defaults_to_http_only() {
     )
     .unwrap();
     assert!(!cfg.discord_gateway_enabled);
-    assert!(!cfg.discord_admin_enabled);
     assert!(cfg.discord_bot_token.is_none());
     assert!(cfg.telegram_bot_token.is_none());
     assert!(cfg.api_admin_token.is_none());

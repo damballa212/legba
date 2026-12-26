@@ -42,9 +42,6 @@ pub struct TranscribeResponse {
 pub async fn transcribe(
     State(state): State<AppState>,
     Path(guild_id): Path<String>,
-    #[cfg(feature = "discord-admin")] owner: Option<
-        axum::Extension<crate::core::auth::discord::VerifiedOwner>,
-    >,
     Json(body): Json<TranscribeRequest>,
 ) -> Result<(StatusCode, Json<TranscribeResponse>), AppErrorResponse> {
     let (lang_a, lang_b, extra_langs) =
@@ -63,51 +60,13 @@ pub async fn transcribe(
             channel_id,
             user_id: body.user_id,
             display_name: body.username,
-            message_id: body.message_id.clone(),
+            message_id: body.message_id,
             platform: TranslationPlatform::Api,
             source_type,
             db_context_timeout: None,
         },
     )
     .await?;
-
-    #[cfg(feature = "discord-admin")]
-    if owner.is_some()
-        && state.config.discord_admin_enabled
-        && state.config.discord_bot_token.is_some()
-        && let Some(discord) = state.discord
-        && let Some(destination) = body.channel_id.filter(|s| valid_id(s))
-        && valid_id(&guild_id)
-        && state.config.tts_credentials().is_some()
-    {
-        let speech = result.clone();
-        let work = state.work.clone();
-        if !work.submit(
-            format!("discord:{guild_id}"),
-            conversation::discord(&guild_id, &destination),
-            "api".into(),
-            crate::core::work::Kind::Voice,
-            async move {
-                let Ok(channels) = discord.get_channels(&guild_id).await else {
-                    return;
-                };
-                if channels.iter().any(|c| c.id == destination)
-                    && voice::post_discord_reply(
-                        &state.config,
-                        &speech,
-                        &destination,
-                        body.message_id.as_deref(),
-                    )
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!("TTS background task failed");
-                }
-            },
-        ) {
-            tracing::warn!("Optional speech queue full");
-        }
-    }
 
     Ok((
         StatusCode::OK,
@@ -118,10 +77,4 @@ pub async fn transcribe(
             target_lang: result.target_lang,
         }),
     ))
-}
-
-#[cfg(feature = "discord-admin")]
-fn valid_id(id: &str) -> bool {
-    id.parse::<u64>()
-        .is_ok_and(|n| n != 0 && n.to_string() == id)
 }

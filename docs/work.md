@@ -44,4 +44,4 @@ Telegram topics with an explicit thread ID and topic marker use separate convers
 
 A full Discord queue drops the event and logs a warning. The original stays visible. The Telegram webhook responds with 429 if it cannot enqueue a message. A successful HTTP acknowledgement confirms admission only. The queue is per process. Ordering across multiple independent bot processes is outside this guarantee. Run a single consumer per platform when ordering matters.
 
-The operator translation API permits eight simultaneous requests per process and rejects excess requests with 429. Optional HTTP-initiated speech uses the same voice queue as the chat adapters. The operator API is private and has no end-user identity. Do not expose it as a public client API.
+The operator translation API permits eight simultaneous requests per process and rejects excess requests with 429. HTTP transcription returns data to the caller. Only the chat adapters deliver voice replies. The operator API is private and has no end-user identity. Do not expose it as a public client API.

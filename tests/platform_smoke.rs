@@ -18,7 +18,7 @@ use wiremock::{
 };
 
 #[tokio::test]
-async fn text_and_voice_work_in_all_platform_modes_with_admin_disabled() {
+async fn text_and_voice_work_in_all_platform_modes() {
     let db = common::test_pool().await;
     let mock = MockServer::start().await;
     for (route, response, times) in [
@@ -59,7 +59,6 @@ async fn text_and_voice_work_in_all_platform_modes_with_admin_disabled() {
         .unwrap();
         assert_eq!(cfg.discord_gateway_enabled, discord);
         assert_eq!(cfg.telegram_bot_token.is_some(), telegram);
-        assert!(!cfg.discord_admin_enabled);
         let state = AppState::new(cfg, db.clone(), None).unwrap();
         assert_eq!(state.discord.is_some(), discord);
         let app = build_router(state);
@@ -128,4 +127,22 @@ async fn upgrade_keeps_existing_platform_settings_and_history() {
     let legacy_count:i64=sqlx::query_scalar("SELECT count(*) FROM translation_profiles WHERE conversation_id IN ('discord:1:2:1','telegram:-42') AND tone='legacy'").fetch_one(&mut *tx).await.unwrap();
     assert_eq!(legacy_count, 2);
     tx.rollback().await.unwrap();
+}
+#[tokio::test]
+async fn fresh_install_only_creates_translation_tables() {
+    let pool = common::test_pool().await;
+    for name in [
+        "guilds",
+        "audit_logs",
+        "plans",
+        "planned_actions",
+        "plan_execution_steps",
+    ] {
+        let found: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!found, "unexpected table {name}");
+    }
 }

@@ -1,18 +1,12 @@
-pub mod actions;
 pub mod channel_config;
-pub mod models;
 
 use std::fmt;
 
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue, USER_AGENT};
+use serde_json::json;
 use tracing::{debug, instrument};
 
-use crate::core::{
-    config::SecretString,
-    errors::{AppError, AppResult},
-};
-
-pub use models::*;
+use crate::core::errors::{AppError, AppResult};
 
 pub const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 
@@ -20,7 +14,6 @@ pub const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 pub struct DiscordClient {
     http: reqwest::Client,
     base_url: String,
-    token: SecretString,
 }
 
 impl DiscordClient {
@@ -51,7 +44,6 @@ impl DiscordClient {
         Ok(Self {
             http,
             base_url: DISCORD_API_BASE.to_owned(),
-            token: SecretString::new(token),
         })
     }
 
@@ -59,130 +51,54 @@ impl DiscordClient {
         &self.base_url
     }
 
-    pub fn http(&self) -> &reqwest::Client {
-        &self.http
-    }
+    /// Send a message to a channel, optionally with embeds and as a reply to another message.
+    /// Replies never ping the original author (mirrors RedBot's `mention_author=False`).
+    #[instrument(skip_all, name = "discord.create_message")]
+    pub async fn create_message(
+        &self,
+        channel_id: &str,
+        content: Option<&str>,
+        embeds: &[serde_json::Value],
+        reply_to_message_id: Option<&str>,
+    ) -> AppResult<String> {
+        let url = format!("{}/channels/{}/messages", self.base_url, channel_id);
+        debug!("creating message");
 
-    /// Get bot user info
-    #[instrument(skip_all, name = "discord.get_bot_user")]
-    pub async fn get_bot_user(&self) -> AppResult<BotUser> {
-        let url = format!("{}/users/@me", self.base_url);
-        debug!("fetching bot user info");
+        let mut payload = json!({});
+        if let Some(content) = content {
+            payload["content"] = json!(content);
+        }
+        if !embeds.is_empty() {
+            payload["embeds"] = json!(embeds);
+        }
+        if let Some(reply_to) = reply_to_message_id {
+            payload["message_reference"] = json!({
+                "message_id": reply_to,
+                "fail_if_not_exists": false,
+            });
+            payload["allowed_mentions"] = json!({
+                "parse": [],
+                "replied_user": false,
+            });
+        }
 
-        let response = self.http.get(&url).send().await?;
+        let response = self.http.post(&url).json(&payload).send().await?;
 
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
             return Err(AppError::Discord(format!(
-                "failed to get bot user: {} - {}",
-                status, body
+                "failed to create message: {status}"
             )));
         }
 
-        let bot_user = response.json::<BotUser>().await?;
-        debug!("bot user fetched");
+        let message: serde_json::Value = response.json().await?;
+        let id = message["id"]
+            .as_str()
+            .ok_or_else(|| AppError::Discord("missing message id in response".to_owned()))?
+            .to_owned();
 
-        Ok(bot_user)
-    }
-
-    /// Get guild basic info
-    #[instrument(skip_all, name = "discord.get_guild")]
-    pub async fn get_guild(&self, guild_id: &str) -> AppResult<Guild> {
-        let url = format!("{}/guilds/{}", self.base_url, guild_id);
-        debug!("fetching guild info");
-
-        let response = self.http.get(&url).send().await?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(AppError::Discord(format!(
-                "failed to get guild: {} - {}",
-                status, body
-            )));
-        }
-
-        let guild = response.json::<Guild>().await?;
-        debug!("guild fetched");
-
-        Ok(guild)
-    }
-
-    /// Get all channels in a guild
-    #[instrument(skip_all, name = "discord.get_channels")]
-    pub async fn get_channels(&self, guild_id: &str) -> AppResult<Vec<Channel>> {
-        let url = format!("{}/guilds/{}/channels", self.base_url, guild_id);
-        debug!("fetching guild channels");
-
-        let response = self.http.get(&url).send().await?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(AppError::Discord(format!(
-                "failed to get channels: {} - {}",
-                status, body
-            )));
-        }
-
-        let channels = response.json::<Vec<Channel>>().await?;
-        debug!(channel_count = channels.len(), "channels fetched");
-
-        Ok(channels)
-    }
-
-    /// Get all roles in a guild
-    #[instrument(skip_all, name = "discord.get_roles")]
-    pub async fn get_roles(&self, guild_id: &str) -> AppResult<Vec<Role>> {
-        let url = format!("{}/guilds/{}/roles", self.base_url, guild_id);
-        debug!("fetching guild roles");
-
-        let response = self.http.get(&url).send().await?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(AppError::Discord(format!(
-                "failed to get roles: {} - {}",
-                status, body
-            )));
-        }
-
-        let roles = response.json::<Vec<Role>>().await?;
-        debug!(role_count = roles.len(), "roles fetched");
-
-        Ok(roles)
-    }
-
-    /// Get complete guild structure for analysis
-    #[instrument(skip_all, name = "discord.get_guild_structure")]
-    pub async fn get_guild_structure(&self, guild_id: &str) -> AppResult<GuildStructure> {
-        debug!("fetching complete guild structure");
-
-        let (bot_user, guild, channels, roles) = tokio::try_join!(
-            self.get_bot_user(),
-            self.get_guild(guild_id),
-            self.get_channels(guild_id),
-            self.get_roles(guild_id),
-        )?;
-
-        let guild_with_data = Guild {
-            channels,
-            roles,
-            ..guild
-        };
-
-        let structure = GuildStructure::from_guild(guild_with_data, bot_user.id);
-
-        debug!(
-            channels = structure.channels.len(),
-            categories = structure.categories.len(),
-            roles = structure.roles.len(),
-            "guild structure complete"
-        );
-
-        Ok(structure)
+        debug!("message created");
+        Ok(id)
     }
 }
 
@@ -190,16 +106,6 @@ impl fmt::Debug for DiscordClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DiscordClient")
             .field("base_url", &self.base_url)
-            .field("token", &self.token)
             .finish_non_exhaustive()
-    }
-}
-
-#[cfg(all(test, feature = "discord-admin"))]
-impl DiscordClient {
-    pub(crate) fn mock(base_url: String) -> Self {
-        let mut client = Self::new("fixture".into()).unwrap();
-        client.base_url = base_url;
-        client
     }
 }

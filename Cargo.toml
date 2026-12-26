@@ -3,10 +3,6 @@ name = "legba"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-default = []
-discord-admin = []
-
 [dependencies]
 base64 = "0.22"
 axum = "0.8.9"

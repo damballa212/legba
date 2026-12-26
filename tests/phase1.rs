@@ -1,6 +1,6 @@
 use axum::{
     body::Body,
-    http::{Request, StatusCode, header::AUTHORIZATION},
+    http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
 use legba::{
@@ -109,58 +109,23 @@ async fn health_does_not_require_api_token() {
 }
 
 #[tokio::test]
-async fn protected_routes_reject_missing_api_token() {
-    let state = AppState::for_tests();
-    let app = build_router(state);
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/guilds/123/plans")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"description":"test","actions":[]}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(
-        response.status(),
-        if cfg!(feature = "discord-admin") {
-            StatusCode::UNAUTHORIZED
-        } else {
-            StatusCode::NOT_FOUND
+async fn operator_auth_precedes_translation_body_parsing() {
+    let app = build_router(AppState::for_tests());
+    for (header, expected) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some("Bearer invalid"), StatusCode::UNAUTHORIZED),
+        (Some("Bearer test-admin-token"), StatusCode::BAD_REQUEST),
+    ] {
+        let mut request =
+            Request::post("/guilds/123/translate").header("content-type", "application/json");
+        if let Some(value) = header {
+            request = request.header("authorization", value);
         }
-    );
-}
-
-#[tokio::test]
-async fn discord_admin_rejects_api_token_without_owner_proof() {
-    let state = AppState::for_tests();
-    let app = build_router(state);
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/guilds/123/plans")
-                .header("content-type", "application/json")
-                .header(AUTHORIZATION, "Bearer test-admin-token")
-                .body(Body::from(
-                    r#"{"description":"test","actions":[{"kind":"create_category","name":"test-category","position":null}]}"#,
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(
-        response.status(),
-        if cfg!(feature = "discord-admin") {
-            StatusCode::UNAUTHORIZED
-        } else {
-            StatusCode::NOT_FOUND
-        }
-    );
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from("{")).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
 }

@@ -16,12 +16,10 @@ pub struct AppConfig {
     pub discord_gateway_enabled: bool,
     pub discord_default_lang_a: String,
     pub discord_default_lang_b: String,
-    pub discord_admin_enabled: bool,
     pub api_admin_token: Option<SecretString>,
     pub rust_log: String,
     pub openai_api_key: Option<SecretString>,
     pub ai_enabled: bool,
-    pub ai_model: String,
     pub ai_base_url: String,
     /// Optional dedicated API key for translation (e.g. Gemini direct).
     /// Can inherit the AI key only on the same origin.
@@ -104,14 +102,6 @@ impl AppConfig {
                 "TTS_BASE_URL requires a valid URL and matching credentials".into(),
             ));
         }
-        if self.discord_admin_enabled
-            && self.openai_api_key.is_some()
-            && provider_url(&self.ai_base_url).is_none()
-        {
-            return Err(AppError::Config(
-                "Invalid AI_BASE_URL for administration".into(),
-            ));
-        }
         Ok(())
     }
 
@@ -173,24 +163,12 @@ impl AppConfig {
         let rust_log = setting("RUST_LOG").unwrap_or_else(|| "info".to_owned());
         let discord_bot_token = setting("DISCORD_BOT_TOKEN").map(SecretString::new);
         let discord_gateway_enabled = flag("DISCORD_GATEWAY_ENABLED", discord_bot_token.is_some())?;
-        let discord_admin_enabled = flag("DISCORD_ADMIN_ENABLED", false)?;
         let api_admin_token = setting("API_ADMIN_TOKEN").map(SecretString::new);
         if discord_gateway_enabled && discord_bot_token.is_none() {
             return Err(AppError::Config(
                 "DISCORD_GATEWAY_ENABLED requires DISCORD_BOT_TOKEN".to_owned(),
             ));
         }
-        if discord_admin_enabled && !cfg!(feature = "discord-admin") {
-            return Err(AppError::Config(
-                "DISCORD_ADMIN_ENABLED requires a build with --features discord-admin".into(),
-            ));
-        }
-        if discord_admin_enabled && (discord_bot_token.is_none() || api_admin_token.is_none()) {
-            return Err(AppError::Config(
-                "DISCORD_ADMIN_ENABLED requires DISCORD_BOT_TOKEN and API_ADMIN_TOKEN".to_owned(),
-            ));
-        }
-
         let openai_api_key = setting("OPENAI_API_KEY").map(SecretString::new);
         let ai_enabled = flag("AI_ENABLED", false)?;
         let ai_model = setting("AI_MODEL").unwrap_or_else(|| "openai/gpt-4o-mini".to_owned());
@@ -198,7 +176,7 @@ impl AppConfig {
             setting("AI_BASE_URL").unwrap_or_else(|| "https://openrouter.ai/api/v1".to_owned());
 
         let translation_api_key = setting("TRANSLATION_API_KEY").map(SecretString::new);
-        let translation_model = setting("TRANSLATION_MODEL").unwrap_or_else(|| ai_model.clone());
+        let translation_model = setting("TRANSLATION_MODEL").unwrap_or(ai_model);
         let translation_base_url =
             setting("TRANSLATION_BASE_URL").unwrap_or_else(|| ai_base_url.clone());
         let whisper_api_key = setting("WHISPER_API_KEY").map(SecretString::new);
@@ -295,12 +273,10 @@ impl AppConfig {
             discord_default_lang_b,
             tts_voice: setting("TTS_VOICE"),
             tts_voices,
-            discord_admin_enabled,
             api_admin_token,
             rust_log,
             openai_api_key,
             ai_enabled,
-            ai_model,
             ai_base_url,
             translation_api_key,
             whisper_api_key,

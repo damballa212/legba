@@ -1,7 +1,4 @@
-//! Port of RedBot's `ai_admin.py::on_message`: passive channel translation
-//! (text and voice attachments), `@bot` mention chat, and `!quip` command
-//! routing. Everything unrelated to those (audit/plan/logs/agent, live voice)
-//! is intentionally not ported — see the project decision note.
+//! Translate channel messages, handle bilingual mentions and dispatch Quip commands.
 
 use serde_json::json;
 use tracing::warn;

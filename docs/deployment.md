@@ -4,11 +4,21 @@ Start with the [local health check](../README.md#quickstart). Use the same revis
 
 ## Prepare a single instance
 
-1. Use stable Rust with Cargo and run `cargo build --locked --release --bin legba`. Keep `target/release/legba` and the revision ID together. Include FFmpeg with libopus on PATH for voice. Leave Discord administration out of the standard build.
+1. Use stable Rust with Cargo and run `cargo build --locked --release --bin legba`. Keep `target/release/legba` and the revision ID together. Include FFmpeg with libopus on PATH for voice.
 2. Use a dedicated service account with private configuration. Give Quip a separate PostgreSQL database with permission to run migrations. Keep test databases separate. Check for inherited settings and unintended `.env` files in the working directory and its parents.
 3. Keep the HTTP service on `127.0.0.1:8080` by default. A proxy in another network namespace needs an explicitly reachable listener. Restrict access before changing `APP_HOST`. For [Telegram](telegram-implementation.md#setup), forward only `POST /telegram/webhook` over HTTPS with its secret header. Keep operator routes and PostgreSQL private. [Discord](discord.md#setup) needs outbound connectivity only.
 4. Start one consumer per platform to preserve [queue ordering](work.md). Use a supervisor that records exit status and limits restart attempts. Keep request bodies, tokens and provider URLs with credentials out of logs. Monitor failures, HTTP 429 responses and delayed deliveries.
 5. Confirm `GET /health` returns `{"status":"ok","service":"legba"}`. Check enabled integrations separately in an approved test conversation. Verify a translation, pause and resume translation, then check any enabled voice or assistant features. Stop on missing replies or unexpected data sharing.
+
+## Upgrading from older builds
+
+Quip no longer manages Discord servers. Remove the old `--features discord-admin` build argument and `DISCORD_ADMIN_ENABLED` setting. Remove any stored owner access tokens from the service configuration. Review permissions granted to the bot using [Discord setup](discord.md#setup). The `!aiadmin` alias still accepts conversation commands. The private `API_ADMIN_TOKEN` still controls the [translation API](http.md#translation-and-questions).
+
+Use the application startup migrator for upgrades. It verifies the checksums of retired migrations already recorded by SQLx. Running the SQLx CLI directly against the active directory can report missing versions on an older database. Never delete SQLx history or run the files in `migrations/legacy` manually.
+
+Fresh installations skip the five old tables. Upgrades leave existing `guilds`, `audit_logs`, `plans`, `planned_actions` and `plan_execution_steps` untouched. Their data may include user IDs or proposed changes and is outside translation retention. Review access and backup retention separately. Compare migration counts against a copy of the same installation, since a fresh database can have fewer entries.
+
+Before reverting to an older build, check which tables that build creates and which routes its configuration enables. Rehearse with the matching pre-upgrade snapshot in isolation.
 
 ## Rehearse backup and restore
 
