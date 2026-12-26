@@ -37,6 +37,8 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+          rustup target add wasm32-unknown-unknown
+          ./scripts/install-bindgen.sh "$HOME/.cargo/bin"
           rustc --version
       - name: Fetch verified cargo-audit 0.23.0
         run: |

@@ -18,3 +18,7 @@
 *.dump
 *.bak
 *.bak-*
+
+# Embedded Leptos assets are rebuilt from Rust
+/web/target/
+/web/dist/

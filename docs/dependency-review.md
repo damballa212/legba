@@ -16,3 +16,7 @@ Run `cargo audit` for the full lockfile and `cargo tree --locked --target TARGET
 The lockfile retains [libsqlite3-sys](https://rustsec.org/advisories/RUSTSEC-2026-0459.html) and [rsa](https://rustsec.org/advisories/RUSTSEC-2023-0071.html). Neither appears in the active trees above. These exceptions apply only while the packages are inactive.
 
 Owner @damballa212. Recheck by 2027-01-25, and immediately on SQLx feature, supported target or dependency changes. Remove each exception once its package leaves the lockfile or the advisory is resolved.
+
+## Panel
+
+The Leptos crate has a separate `web/Cargo.lock`. CI audits it without exceptions. RustSec reports [RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436) for the unmaintained `paste` 1.0.15 procedural macro in the Leptos dependency tree. This runs during compilation. Keep the warning visible until upstream removes it. Inspect the chain with `cargo tree --locked --manifest-path web/Cargo.toml --target wasm32-unknown-unknown -i paste`.

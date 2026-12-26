@@ -80,7 +80,7 @@ impl TelegramClient {
         )
     }
 
-    async fn call<T: serde::de::DeserializeOwned>(
+    pub(crate) async fn call<T: serde::de::DeserializeOwned>(
         &self,
         method: &str,
         body: Value,

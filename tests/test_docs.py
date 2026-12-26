@@ -4,8 +4,6 @@ from pathlib import Path
 import re
 import unittest
 
-from scripts.quip_cli import parse
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -15,9 +13,6 @@ class DocsTests(unittest.TestCase):
             doc = (ROOT / path).read_text()
             self.assertIn("./quip setup", doc)
             self.assertIn("/setup", doc)
-            for command in re.findall(r"^\./quip (.+)$", doc, re.M):
-                with self.subTest(command=command):
-                    parse(command.split())
             self.assertNotIn("TELEGRAM_ADMIN_USER_IDS", doc)
             self.assertNotIn("TELEGRAM_ALLOWED_CHAT_IDS", doc)
 

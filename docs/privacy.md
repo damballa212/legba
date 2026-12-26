@@ -21,6 +21,8 @@ Use HTTPS and keep secrets out of URLs, logs and source control. [Provider setti
 
 ## Local records
 
+The [operator panel](setup.md) shows linked destination IDs, settings, glossary entries and aggregate translation counts and latency. It never requests message history. Credentials and the local encryption key are stored outside PostgreSQL. Protect the operator directory and its backups separately from database dumps.
+
 | PostgreSQL table | New records |
 | --- | --- |
 | `translation_events` | With or without history, Quip can record a conversation key, platform, source type, languages, model, outcome, latency, event ID and timestamp. New events omit message content, user and message IDs, display names and raw errors. Conversation keys can still identify a chat. |

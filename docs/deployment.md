@@ -1,10 +1,10 @@
 # Running Quip from source
 
-Start with the [operator guide](setup.md). Use the same revision for the executable, migrations and settings. Compose starts PostgreSQL by default. The `bot` profile adds Quip and FFmpeg. A new database needs a unique password. The named volume survives container restarts. Preserve the existing credentials and volume when upgrading.
+Start with the [operator guide](setup.md). Use the same revision for the executable, migrations and settings. Compose starts PostgreSQL by default. The `bot` profile adds Quip, the private panel and FFmpeg. A new database needs a unique password. The named volume survives container restarts. Preserve the existing credentials and volume when upgrading.
 
 ## Prepare a single instance
 
-1. Use stable Rust with Cargo and run `cargo build --locked --release --bin legba`. Keep `target/release/legba` and the revision ID together. Include FFmpeg with libopus on PATH for voice.
+1. For the worker alone use stable Rust with Cargo and run `cargo build --locked --release --bin legba`. For the panel follow the [native build steps](setup.md#native-panel). Keep `target/release/legba` and the revision ID together. Include FFmpeg with libopus on PATH for voice.
 2. Use a dedicated service account with private configuration. Give Quip a separate PostgreSQL database with permission to run migrations. Keep test databases separate. Check for inherited settings and unintended `.env` files in the working directory and its parents.
 3. Keep the HTTP service on `127.0.0.1:8080` by default. A proxy in another network namespace needs an explicitly reachable listener. Restrict access before changing `APP_HOST`. [Telegram polling](telegram-implementation.md#setup) requires only outgoing connections. Forward `POST /telegram/webhook` over HTTPS only for an explicitly configured legacy webhook. Keep operator routes and PostgreSQL private. [Discord](discord.md#setup) needs outbound connectivity only.
 4. Start one consumer per platform to preserve [queue ordering](work.md). Use a supervisor that records exit status and limits restart attempts. Keep request bodies, tokens and provider URLs with credentials out of logs. Monitor failures, HTTP 429 responses and delayed deliveries.
@@ -12,9 +12,9 @@ Start with the [operator guide](setup.md). Use the same revision for the executa
 
 ## Upgrading from older builds
 
-**All existing channels and chats require new authorization.** Existing language pairs and profiles stay in PostgreSQL. Previous chat lists, administrator IDs and default language variables have no effect. Back up first, including before running operator commands that apply migrations. Choose the existing PostgreSQL URL during setup to retain data. A blank URL starts a separate Compose project called `quip`. Never start two consumers with the same bot token.
+**Upgrades from before invitation-based linking require new authorization.** The panel retains existing Quip links. For previous launcher settings use the [import guide](setup.md#upgrading-the-previous-launcher). Existing language pairs and profiles stay in PostgreSQL. Previous chat lists, administrator IDs and default language variables have no effect. Back up first, including before running operator commands that apply migrations. Choose the existing PostgreSQL URL during setup to retain data. The `./quip docker` command uses a Compose project called `quip`. Never start two consumers with the same bot token.
 
-Stop the previous consumer, [switch Telegram to polling](telegram-implementation.md#migration-and-rollback) if appropriate, start the new instance and issue an invitation per destination. Review saved settings before reactivation, including assistant, search, glossary and tone. Re-enable voice and history deliberately. A pre-linking binary can reject the new migration or use old authorization rules. Use the corresponding pre-upgrade snapshot and verify access before reconnecting.
+Stop the previous consumer, [switch Telegram to polling](telegram-implementation.md#migration-and-rollback) if appropriate, start the new instance and issue an invitation per unlinked destination. Review saved settings before reactivation, including assistant, search, glossary and tone. Re-enable voice and history deliberately. A pre-linking binary can reject the new migration or use old authorization rules. Use the corresponding pre-upgrade snapshot and verify access before reconnecting.
 
 Quip no longer manages Discord servers. Remove the old `--features discord-admin` build argument and `DISCORD_ADMIN_ENABLED` setting. Remove any stored owner access tokens from the service configuration. Review permissions granted to the bot using [Discord setup](discord.md#setup). The `!aiadmin` alias still accepts conversation commands. The private `API_ADMIN_TOKEN` still controls the [translation API](http.md#translation-and-questions).
 

@@ -4,7 +4,7 @@
 
 1. Create an application and bot in the Discord Developer Portal. Enable **Message Content Intent**. Quip receives events through Gateway. Leave the Interactions Endpoint URL empty.
 2. Follow the [operator guide](setup.md) using the bot token. After connecting, Quip registers the global `/setup` command. Allow time for registration to appear.
-3. Run `./quip invite discord` in a private terminal. Install through the generated link with the bot and application command scopes. If already installed, check those scopes. Limit visibility to the intended channels.
+3. Choose **Vincular chat → Discord** or run `./quip invite discord --link` in a private terminal. Install through the generated link with the bot and application command scopes. If already installed, check those scopes. Limit visibility to the intended channels.
 4. Grant the bot **View Channel**, **Read Message History**, **Send Messages** and **Embed Links**. Threads also need **Send Messages in Threads**. Leave server management permissions off.
 5. As server owner or a member with **Administrator**, use `/setup code:…` in the intended channel. The menu is private to the admin. Choose two languages and confirm activation. Reopen `/setup` to change them. Each channel or thread needs a separate link. Direct messages and bot messages are ignored.
 

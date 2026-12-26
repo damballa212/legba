@@ -3,6 +3,7 @@ mod menu;
 mod operator;
 pub use menu::{Button, Menu, menu};
 pub use operator::operator;
+pub(crate) use operator::{invite, set_mode};
 
 use crate::core::{
     config::AppConfig,

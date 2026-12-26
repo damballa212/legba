@@ -18,22 +18,22 @@ Quip uses outgoing connections to both platforms. The standard installation need
 
 ## Quickstart
 
-For a new installation use a POSIX terminal with Python 3.10+, GnuPG and Docker with Compose v2. Have a Telegram or Discord bot token and a text provider key ready. [Existing installation? Read the migration notes first.](docs/deployment.md#upgrading-from-older-builds)
+Quip includes a private Spanish-language dashboard built with Leptos, WebAssembly and Axum. The Rust binary serves the UI without a separate web server, Node.js or Python. **[Read the upgrade notes](docs/deployment.md#upgrading-from-older-builds) before connecting an existing database.**
+
+For a fresh local database, use Bash, stable Rust with Cargo and local Docker Compose with BuildKit. The first build takes several minutes.
 
 ```sh
-./quip setup
-./quip doctor --online
 ./quip docker
 ```
 
-Enter credentials only at the private prompts. Leave the database URL blank for a new local PostgreSQL instance. The wizard encrypts settings outside the checkout and ignores `.env`. The first build can take several minutes.
+Open **http://127.0.0.1:8787**. Enter the one-time code from your private terminal and create a password. In **Conexiones** add a bot token. Under **Proveedores** configure a trusted text provider, check its model and enable translation. Set spending limits with the provider. The preview uses built-in examples and works without credentials.
 
-Choose your platform in a private terminal.
+Already have PostgreSQL? Follow the [native build steps](docs/setup.md#native-panel), then run `./quip setup`. Use one installation path per instance. Keep the panel private.
 
-| Platform | Link a destination |
+| Platform | Choose **Conversaciones → Vincular chat** |
 | --- | --- |
-| [Telegram](docs/telegram-implementation.md) | Run `./quip invite telegram` and open the link as a group admin. Review group privacy before translating ordinary messages. |
-| [Discord](docs/discord.md) | Enable Message Content Intent, run `./quip invite discord` and install the bot. Use `/setup code:…` in the target channel as a server admin. |
+| [Telegram](docs/telegram-implementation.md) | Open the group link as an administrator. Review group privacy before translating ordinary messages. |
+| [Discord](docs/discord.md) | Enable Message Content Intent, install the bot and use `/setup code:…` in the target channel as a server admin. |
 
 **Select two languages and confirm.** For Spanish and English, “¿Jugamos mañana?” might receive “Shall we play tomorrow?” in the same conversation. Both messages stay visible. This example is synthetic.
 
@@ -41,7 +41,7 @@ Choose your platform in a private terminal.
 
 Open `/setup` again to change languages, pause, manage voice, provider selection, history, retention, tone and assistant settings, or unlink. Administrators come from the platform. Changes apply to subsequent work without restarting. New installations are private. Invitations expire after 15 minutes and work once.
 
-See the [operator guide](docs/setup.md) for keyring storage, diagnostics, public enrollment, native Rust, existing databases, optional services and shutdown.
+See the [operator guide](docs/setup.md) for panel access, credential migration, diagnostics, public enrollment, native Rust, existing databases, optional services and shutdown.
 
 ### Advanced service settings
 
@@ -138,7 +138,7 @@ Quip is the product name. See the [name review](docs/identity.md) before distrib
 
 ## Verification
 
-Use stable Rust with rustfmt and Clippy, Python 3.10+, GnuPG, cargo-audit 0.23.0, FFmpeg with libopus and an empty **disposable** PostgreSQL database. Supply `TEST_DATABASE_URL` in the shell. Tests run migrations and write sample data. They never fall back to the application's `DATABASE_URL`.
+Use stable Rust with rustfmt and Clippy, [WebAssembly build tools](docs/setup.md#native-panel), Python 3.10+ for repository checks, cargo-audit 0.23.0, FFmpeg with libopus and an empty **disposable** PostgreSQL database. Supply `TEST_DATABASE_URL` in the shell. Tests run migrations and write sample data. They never fall back to the application's `DATABASE_URL`.
 
 Run [`./verify.sh`](./verify.sh) for formatting, compilation, strict Clippy, PR and documentation tests, the Rust suite and [dependency review](docs/dependency-review.md). CI uses the same script with an ephemeral PostgreSQL 17 service. The three live provider tests remain opt-in and require dedicated credentials.
 
