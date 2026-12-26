@@ -47,6 +47,8 @@ For an external database with only Docker installed, run `docker build -t quip-l
 
 **Catalog.** The shortcuts are suggestions. **Consultar catálogo** loads a searchable list on demand. OpenRouter has a public list. Other endpoints use saved HTTPS settings and their own credentials. **Verificar modelo guardado** checks membership in the saved provider's list. Neither action sends chat messages or proves that a model supports this request type, has available credit or grants generation access.
 
+OpenAI shortcuts include GPT-6.3 Astra and GPT-6.2 Sol. These models require at least low reasoning effort. Quip uses low even if the saved preference is off. See [OpenAI reasoning settings](https://developers.openai.com/api/docs/guides/reasoning). For recorded voice notes choose [GPT-Transcribe](https://developers.openai.com/api/docs/guides/speech-to-text) under **Voz y búsqueda**. Audio and text providers are configured independently. Changing the audio destination can change costs and data sharing.
+
 The Discord and Telegram marks are from [Simple Icons](https://simpleicons.org/). The panel embeds them locally.
 
 For native diagnostics and terminal invitations, use the appropriate commands below. `doctor` validates settings locally. `--online` checks configured bot identities. `--provider` checks the model catalog. A bare `invite` without `--link` produces only the private code.

@@ -178,7 +178,25 @@ pub fn is_gemini_model(model: &str) -> bool {
 }
 
 fn is_reasoning_model(model: &str) -> bool {
-    model.starts_with("gpt-5") || model.starts_with("o3") || model.starts_with("o4")
+    model.starts_with("gpt-5")
+        || model.starts_with("o3")
+        || model.starts_with("o4")
+        || model
+            .strip_prefix("openai/")
+            .unwrap_or(model)
+            .starts_with("gpt-6")
+}
+
+fn reasoning_effort(model: &str, task: Task) -> &'static str {
+    match task {
+        Task::Translation("none") if !requires_reasoning(model) => "none",
+        _ => "low",
+    }
+}
+
+fn requires_reasoning(model: &str) -> bool {
+    let id = model.strip_prefix("openai/").unwrap_or(model);
+    id.starts_with("gpt-6") && (id.contains("-astra") || id.contains("-sol"))
 }
 
 pub fn to_gemini_contents(messages: &[Value]) -> (String, Vec<Value>) {
@@ -358,10 +376,7 @@ async fn request(
             "model": model,
             "messages": to_reasoning_messages(messages),
             "max_completion_tokens": 2000,
-            "reasoning_effort": match task {
-                Task::Translation(effort) => effort,
-                Task::Chat => "low",
-            },
+            "reasoning_effort": reasoning_effort(model, task),
         })
     } else {
         serde_json::json!({

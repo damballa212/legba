@@ -41,6 +41,15 @@ fn service(url: &str) -> &'static str {
 }
 pub fn display(id: &str) -> String {
     let name = id.strip_prefix("openai/").unwrap_or(id);
+    match name {
+        "gpt-6.3-astra" => return "GPT-6.3 Astra".into(),
+        "gpt-6.2-sol" => return "GPT-6.2 Sol".into(),
+        "gpt-6.1-terra" => return "GPT-6.1 Terra".into(),
+        "gpt-6-luna" => return "GPT-6 Luna".into(),
+        "gpt-transcribe" => return "GPT-Transcribe".into(),
+        "whisper-large-v3" => return "Whisper Large v3".into(),
+        _ => {}
+    }
     if let Some(model) = name.strip_prefix("gpt-") {
         let (version, variant) = model.split_once('-').unwrap_or((model, ""));
         return format!("GPT-{version} {}", variant.replace('-', " "))
@@ -93,6 +102,22 @@ fn editor(
     let catalog = RwSignal::new(Vec::<String>::new());
     let search = RwSignal::new(String::new());
     let pending = RwSignal::new(false);
+    let picker = NodeRef::<leptos::html::Select>::new();
+    // Chromium can reset a native select while its options are being patched.
+    // Synchronize after the render, including when only the filter changes.
+    Effect::new(move |_| {
+        catalog.track();
+        search.track();
+        provider.track();
+        let id = if manual.get() {
+            String::from("@manual")
+        } else {
+            selected.get()
+        };
+        if let Some(node) = picker.get() {
+            node.set_value(&id);
+        }
+    });
     let custom = move || provider.get() == "Personalizado";
     let changed = move || provider.get() != initial;
     let choose = move |e| {
@@ -139,20 +164,33 @@ fn editor(
     let options = move || {
         let mut ids = catalog.get();
         if ids.is_empty() {
-            let prefix = match provider.get().as_str() {
-                "OpenAI" => "",
-                "OpenRouter" => "openai/",
-                _ => return vec![],
-            };
             // Shortcuts only. The selected model always comes from the
             // snapshot or the operator, never from the first suggestion.
-            ids.extend(
-                ["gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.4", "gpt-5.5"]
-                    .map(|id| format!("{prefix}{id}")),
-            );
+            match provider.get().as_str() {
+                "OpenAI" => ids.extend(
+                    [
+                        "gpt-6.3-astra",
+                        "gpt-6.2-sol",
+                        "gpt-6.1-terra",
+                        "gpt-6-luna",
+                        "gpt-5.4-mini",
+                    ]
+                    .map(str::to_owned),
+                ),
+                "OpenRouter" => ids.extend(
+                    [
+                        "openai/gpt-5.5",
+                        "openai/gpt-5.4",
+                        "openai/gpt-5.4-mini",
+                        "openai/gpt-5.4-nano",
+                    ]
+                    .map(str::to_owned),
+                ),
+                _ => return vec![],
+            }
         }
         let q = search.get().to_lowercase();
-        let current = selected.get();
+        let current = selected.get_untracked();
         ids.into_iter()
             .filter(|id| {
                 *id != current
@@ -177,25 +215,31 @@ fn editor(
             </div>
             <div>
                 <label>{keys[1].1}
-                    <select on:change=move|e|{
+                    <select node_ref=picker name=move||(!manual.get() && selected.get()!=saved_model.get_value()).then_some(model) on:change=move|e|{
                         let v=event_target_value(&e);
                         manual.set(v=="@manual");
                         selected.set(if v=="@manual"{String::new()}else{v});
                     }>
-                        <option value="" disabled=primary prop:selected=move||selected.get().is_empty()&&!manual.get()>{if fallback{"Sin respaldo"}else{"Elegir modelo"}}</option>
                         {move||{
-                            let id=selected.get();
-                            (!id.is_empty()).then(||view!{<option value=id.clone() selected>{display(&id)}</option>})
+                            // Only the provider, catalog and filter rebuild the list.
+                            // Moving an option on change invalidates the native selection.
+                            let id=selected.get_untracked();
+                            let other=manual.get_untracked();
+                            let mut choices=options();
+                            let original=saved_model.get_value();
+                            if !changed() && !original.is_empty() && original!=id && !choices.contains(&original){
+                                choices.insert(0,original)
+                            }
+                            if !id.is_empty(){choices.insert(0,id.clone())}
+                            view!{
+                                <option value="" disabled=primary selected=id.is_empty()&&!other>{if fallback{"Sin respaldo"}else{"Elegir modelo"}}</option>
+                                {choices.into_iter().map(|v|view!{<option value=v.clone() title=v.clone() selected=v==id>{display(&v)}</option>}).collect_view()}
+                                <option value="@manual" selected=other>"Otro modelo…"</option>
+                            }
                         }}
-                        {move||options().into_iter().map(|id|view!{<option value=id.clone() title=id.clone()>{display(&id)}</option>}).collect_view()}
-                        <option value="@manual" prop:selected=move||manual.get()>"Otro modelo…"</option>
                     </select>
                 </label>
-                {move||if manual.get(){
-                    view!{<input class="extra" aria-label="Identificador del modelo" name=model spellcheck="false" placeholder="ID exacto del modelo"/>}.into_any()
-                }else{
-                    view!{<input type="hidden" name=model disabled=selected.get()==saved_model.get_value() value=selected.get()/>}.into_any()
-                }}
+                {move||manual.get().then(||view!{<input class="extra" aria-label="Identificador del modelo" name=model spellcheck="false" placeholder="ID exacto del modelo"/>})}
             </div>
         </div>
         <div class="catalog">
@@ -207,11 +251,53 @@ fn editor(
                 <small>{move||format!("{} opciones adicionales",options().len())}</small>
             })}
         </div>
+        {move||{
+            let id=selected.get();
+            (primary && id.contains("gpt-6") && (id.contains("-astra") || id.contains("-sol"))).then(||view!{
+                <p>"Este modelo requiere razonamiento. Quip usará Bajo incluso si está desactivado."</p>
+            })
+        }}
         <div class="credential">{fields(cfg,&keys[2..])}</div>
         {(primary&&!yes(&cfg["TRANSLATION_API_KEY"])&&yes(&cfg["effective_key"])).then(||view!{<small>"Se usa la clave base para este destino."</small>})}
         <details><summary>"Detalles técnicos guardados"</summary>
             <code>{original}</code><code>{saved_model.get_value()}</code>
         </details>
+    }
+}
+
+fn transcription(cfg: &Value) -> impl IntoView + use<> {
+    let base = text(&cfg["WHISPER_BASE_URL"]);
+    let id = text(&cfg["WHISPER_MODEL"]);
+    let configured = !base.is_empty();
+    let openai = service(&base) == "OpenAI" && id == "gpt-transcribe";
+    let current = if configured { "saved" } else { "off" };
+    let choice = RwSignal::new(current.to_owned());
+    let saved = StoredValue::new(cfg.clone());
+    let name = if id.is_empty() {
+        "Modelo predeterminado".into()
+    } else {
+        display(&id)
+    };
+    view! {
+        <div class="fields"><label>"Servicio de voz a texto"
+            <select on:change=move|e|choice.set(event_target_value(&e))>
+                {configured.then(||view!{<option value="saved" selected>{name}" · Guardado"</option>})}
+                {(!openai).then(||view!{<option value="openai">"GPT-Transcribe · OpenAI"</option>})}
+                <option value="custom">"Personalizado…"</option>
+                <option value="off" selected=!configured>"Desactivado"</option>
+            </select>
+        </label></div>
+        {move||match choice.get().as_str(){
+            "custom"=>fields(&saved.get_value(),&settings::VOICE[..2]).into_any(),
+            "openai"=>view!{
+                <input type="hidden" name="WHISPER_BASE_URL" value=OPENAI/>
+                <input type="hidden" name="WHISPER_MODEL" value="gpt-transcribe"/>
+                <p>"Las notas de voz se enviarán a OpenAI. Cambia o elimina la clave anterior si pertenece a otro servicio."</p>
+            }.into_any(),
+            "off" if configured=>view!{<input type="hidden" name="WHISPER_BASE_URL" value=""/>}.into_any(),
+            _=>().into_any(),
+        }}
+        {fields(cfg,&settings::VOICE[2..3])}
     }
 }
 
@@ -316,7 +402,7 @@ pub fn page(p: Panel, cfg: &Value, tab: RwSignal<usize>) -> impl IntoView + use<
             </section>
             <section hidden=move||tab.get()!=2>
                 <p>"Activa cada función en Chats. El audio necesita FFmpeg en el servidor."</p>
-                <h2>"Transcripción"</h2>{fields(cfg,&settings::VOICE[..3])}
+                <h2>"Transcripción"</h2>{transcription(cfg)}
                 <h2>"Síntesis de voz"</h2>{fields(cfg,&settings::VOICE[3..8])}
                 <h2>"Búsqueda"</h2>{fields(cfg,&settings::VOICE[8..])}
             </section>

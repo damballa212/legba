@@ -20,7 +20,7 @@ pub(super) const VOICE: &[Field] = &[
         "API de transcripción",
         "https://api.openai.com/v1",
     ),
-    ("WHISPER_MODEL", "Modelo de transcripción", "whisper-1"),
+    ("WHISPER_MODEL", "Modelo de transcripción", "ID del modelo"),
     (
         "WHISPER_API_KEY",
         "Clave de transcripción",

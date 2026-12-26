@@ -129,6 +129,59 @@ fn success(content: &str) -> ResponseTemplate {
 }
 
 #[tokio::test]
+async fn gpt_six_uses_supported_reasoning_without_sampling_parameters() {
+    let server = isolated_server().await;
+    for (model, effort) in [
+        ("gpt-6.3-astra", "low"),
+        ("gpt-6.2-sol", "low"),
+        ("gpt-6-luna", "none"),
+        ("openai/gpt-6.3-astra", "low"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(body_partial_json(
+                json!({"model":model,"reasoning_effort":effort,"max_completion_tokens":2000}),
+            ))
+            .and(|r: &wiremock::Request| {
+                let body: serde_json::Value = r.body_json().unwrap();
+                body.get("temperature").is_none()
+                    && body.get("max_tokens").is_none()
+                    && body["response_format"]["type"] == "json_schema"
+            })
+            .respond_with(success(r#"{"translated":"Hola","source_lang":"en"}"#))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let cfg = config(&[
+            ("AI_BASE_URL", &server.uri()),
+            ("OPENAI_API_KEY", "fixture"),
+            ("TRANSLATION_MODEL", model),
+            ("TRANSLATION_REASONING_EFFORT", "none"),
+        ]);
+        let req = TranslationRequest {
+            text: "Hello".into(),
+            lang_a: "es".into(),
+            lang_b: "en".into(),
+            extra_langs: vec![],
+            channel_id: String::new(),
+            user_id: None,
+            display_name: None,
+            message_id: None,
+            platform: TranslationPlatform::Api,
+            source_type: TranslationSourceType::Text,
+            db_context_timeout: None,
+        };
+        assert_eq!(
+            service::translate(&cfg, None, &req)
+                .await
+                .unwrap()
+                .model_used,
+            model
+        );
+    }
+}
+
+#[tokio::test]
 async fn effort_override_only_affects_primary_reasoning_translations() {
     let server = isolated_server().await;
     let uri = server.uri();

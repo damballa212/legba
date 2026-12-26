@@ -87,7 +87,7 @@ Upgrading from a build with server management? See the [migration notes](docs/de
 
 Enable transcription and optional speech under `/setup` → **Voz** for each link. Enable text translation and make `ffmpeg` available on the process PATH, even for transcription alone. Quip accepts up to **10 MiB and 300 seconds** per input. It decodes Ogg/Opus, WebM, WAV, MP3, FLAC or MP4/M4A audio to mono 16 kHz WAV. Discord downloads require HTTPS attachment URLs under `/attachments/` on `cdn.discordapp.com` or `media.discordapp.net`.
 
-- Transcription requires an endpoint supporting `/audio/transcriptions`. Configure `WHISPER_BASE_URL`, `WHISPER_API_KEY` and `WHISPER_MODEL` (default `whisper-1`).
+- Transcription requires an endpoint supporting `/audio/transcriptions`. Choose **Proveedores → Voz y búsqueda → GPT-Transcribe** for OpenAI file transcription. For other providers set their `WHISPER_BASE_URL`, `WHISPER_API_KEY` and `WHISPER_MODEL`. Existing workers without a model override keep the legacy `whisper-1` default.
 - Synthesized replies require `/audio/speech` with PCM output and Ogg/Opus encoding. Configure `TTS_BASE_URL`, `TTS_API_KEY` and `TTS_MODEL` (default `tts-1`). Each service needs its own explicit base URL to opt in. It can reuse the translation key only on the same origin. Leave both URLs empty to disable voice.
 - Choose a default provider voice with `TTS_VOICE`. Per-language overrides such as `TTS_VOICES=ja=nova,ru=onyx` take priority. Without either override Quip uses the built-in selection.
 - Discord and Telegram send the transcript and translation as text before attempting speech. Failed synthesis leaves that text in place.
