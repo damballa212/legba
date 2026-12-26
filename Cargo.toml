@@ -3,7 +3,16 @@ name = "legba"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+panel = []
+
 [dependencies]
+tempfile = "3"
+argon2 = "0.5"
+clap = { version = "4", features = ["derive"] }
+ring = "0.17"
+rpassword = "7"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 base64 = "0.22"
 axum = "0.8.9"
 dotenvy = "0.15.7"
@@ -13,7 +22,7 @@ serde_json = "1.0.149"
 sqlx = { default-features = false, version = "0.8.6", features = ["runtime-tokio-rustls", "postgres", "migrate", "macros", "uuid", "time"] }
 thiserror = "2.0.18"
 time = { version = "0.3.47", features = ["serde", "macros", "formatting", "parsing"] }
-tokio = { version = "1.52.3", features = ["macros", "rt-multi-thread", "net", "sync", "time", "process", "io-util"] }
+tokio = { version = "1.52.3", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "process", "io-util"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 subtle = "2.6"

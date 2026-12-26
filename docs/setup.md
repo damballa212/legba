@@ -1,31 +1,54 @@
 # Quip operator guide
 
-Use one local operator account per installation. This guide assumes a POSIX terminal, Python 3.10+ and GnuPG 2.2+ or Linux Secret Service. The easiest path also needs a local Docker daemon with Compose v2 supporting `--wait` and BuildKit. Use a trusted host. A Docker administrator can read container environment variables. Check your Docker context before starting.
+One operator controls this installation. Platform administrators can manage their own linked conversations through `/setup`. The panel runs separately from the bot HTTP API. **Never expose port 8787 publicly.** Use a trusted local account and a private terminal. Review [upgrade and backup steps](deployment.md#upgrading-from-older-builds) before connecting an existing database. Startup applies migrations and purges expired data even when history is disabled.
 
 ## First run
 
-1. Create a bot on [Telegram](telegram-implementation.md#setup), [Discord](discord.md#setup) or both. Get an API key from your chosen text provider. Set a spending limit there. Tell participants which services will receive their messages.
-2. Run `./quip setup`. Use a strong passphrase, enter the bot tokens privately and skip any unused platform. Choose OpenRouter, OpenAI, Gemini or a trusted OpenAI-compatible HTTPS endpoint. Check the suggested model ID. Skip voice to start with text only.
-3. For **a new local database**, leave the URL blank. The launcher generates a password. Choose the retention ceiling, seven days by default. An existing deployment needs a [verified backup](deployment.md#rehearse-backup-and-restore) before even running database commands.
-4. Check settings and start the stack.
+Choose one path. From source the `quip` launcher uses Bash and Cargo. Use current stable Rust. There is no frontend package manager. The browser must support JavaScript and WebAssembly.
+
+### Local Docker with a new database
+
+With Docker Compose supporting `--wait` and BuildKit, confirm that your Docker context is local and that ports 5432 and 8787 are available on loopback. Run
+
+```sh
+./quip docker
+```
+
+The `quip` Compose project includes PostgreSQL 17 and the non-root bot image with FFmpeg. It generates a random database password on the host. Keep the host operator directory and both named volumes. Bot and provider settings belong to the container's `operator-data` volume. Docker administrators can read container environments. The Compose health check tests the panel only. Check the worker separately with `docker exec quip-bot-1 curl -fsS http://127.0.0.1:8080/health`.
+
+Use `docker exec -it quip-bot-1 legba access` to renew the initial code. For other operator commands below replace `./quip` with `docker exec -it quip-bot-1 legba`. Keep `./quip docker` and `./quip stop` on the host. Stopping preserves the data.
+
+### Native panel
+
+For your own PostgreSQL database, install the matching WebAssembly target and CLI once. The helper verifies a pinned Linux x86-64 archive. On other systems replace the second command with `cargo install wasm-bindgen-cli --version =0.2.131 --locked`. Native voice also needs FFmpeg with libopus.
+
+```sh
+rustup target add wasm32-unknown-unknown
+./scripts/install-bindgen.sh "$HOME/.cargo/bin"
+./quip setup
+```
+
+`./quip`, `./quip panel` and `./quip configure` also open the panel. To build a standalone binary run `./scripts/build-web.sh` and `cargo build --locked --release --features panel`. Start it with `target/release/legba panel`. Both the assets and operator CLI are embedded. A default Cargo build without this feature supports the worker and CLI only.
+
+For an external database with only Docker installed, run `docker build -t quip-local .` and then `docker run --rm -it -p 127.0.0.1:8787:8787 -v quip-operator:/var/lib/quip quip-local panel --container`. Supply a PostgreSQL address reachable from inside the container. Use `--container` only on an isolated Docker network with the port published to loopback.
+
+### Open and configure
+
+1. Open **http://127.0.0.1:8787**. For a remote private instance use a trusted SSH tunnel with the same local port. Use `panel --port PORT` to change the native listener. Only loopback Host values and matching HTTP origins are accepted.
+2. Enter the one-use code from the private terminal within ten minutes. If needed, issue a replacement with `./quip access`. Create a unique operator password of at least 12 characters. A new login replaces the previous session. Session tokens stay in memory and expire after eight hours. Refreshing the page requires signing in again.
+3. With no database configured, enter a PostgreSQL URL for a dedicated database with migration rights. Approve initialization only after reviewing retention. An existing configured database cannot be redirected through the browser. A supplied database starts the worker automatically.
+4. Under **Conexiones**, enter a [Telegram](telegram-implementation.md#setup) or [Discord](discord.md#setup) bot token. Saving a new token checks its identity online. Run one consumer per token. Check Telegram group privacy and Discord Message Content Intent separately.
+5. Under **Proveedores**, enter the trusted HTTPS endpoint, model and key, and enable AI. The default is OpenRouter. The catalog check queries the provider for the translation model. It cannot confirm your balance or generation rights. Configure optional retries, voice and search only after reviewing [data sharing](privacy.md).
+6. Use **Conversaciones → Vincular chat** for one-time links and a QR code. Tell participants which services will receive their messages. The preview uses static examples. **Actividad** shows the last 24 hours of counts and latency. Refresh using the toolbar to see external changes.
+
+For native diagnostics and terminal invitations, use the appropriate commands below. `doctor` validates settings locally. `--online` checks configured bot identities. `--provider` checks the model catalog. A bare `invite` without `--link` produces only the private code.
 
 ```sh
 ./quip doctor
 ./quip doctor --online
-./quip docker
-```
-
-`doctor` checks the store and reports local tools. Docker builds Rust and includes FFmpeg inside the image. `--online` contacts configured bot platforms and checks Telegram privacy and webhook status. Optional `./quip doctor --provider` checks the primary model ID via the provider's `GET /models`. Some providers lack this endpoint. These checks cannot verify generation, billing, intents or actual message delivery.
-
-The `quip` Compose project starts PostgreSQL 17 on `127.0.0.1:5432` and runs the bot as a non-root user with container-local HTTP. Keep that port free. Startup waits for health. With an existing database or an occupied port, supply an existing PostgreSQL URL at initial setup and use `./quip run` instead. Never share an installation database between independent bots of the same platform.
-
-## Link and activate
-
-In a private terminal, run the command for the chosen service.
-
-```sh
-./quip invite telegram
-./quip invite discord
+./quip doctor --provider
+./quip invite telegram --link
+./quip invite discord --link
 ```
 
 Each invitation is valid for **15 minutes**, once, on the selected platform. A verified admin who receives it can choose the destination. Keep it private until used. Each command queries the platform for the bot identity. Telegram opens a group picker. Discord provides an installation link and a separate `/setup` code for the chosen channel. A second channel needs its own invitation.
@@ -57,21 +80,18 @@ Use `./quip unlink SCOPE` with the exact identifier from `links` to revoke acces
 
 ## Credentials and lifecycle
 
-The wizard ignores `.env`. It uses `$XDG_CONFIG_HOME/quip/settings` or `~/.config/quip/settings` with private permissions. GnuPG protects the settings at rest. Alternatively use `./quip setup --store keyring` with an unlocked Secret Service and `secret-tool`. The file then stores a reference. Protect the settings and recovery material separately. Lost credentials can prevent access to the local database. A second setup refuses to overwrite settings.
+The panel skips dotenv. It reads supported process settings, then applies saved overrides. Clearing a credential suppresses its inherited value. Empty secret inputs preserve existing keys. Re-enter a key when changing its destination. Changing service settings reconnects the worker and can interrupt in-flight work. Chat changes take effect without reconnecting. Check the process and tokens separately. Stop the native panel with Ctrl+C.
 
-Use `./quip configure` followed by one section name. Service changes require relaunching Quip. Running `./quip docker` again recreates changed services. `./quip stop` stops the managed Docker services and preserves the volume.
+Keep the entire operator directory private. The default is `$XDG_CONFIG_HOME/quip` or `~/.config/quip`. An absolute `QUIP_STATE_DIR` overrides it. On Unix use mode 0700. The operator password is hashed with Argon2id. The AES-GCM settings file `operator.bin` and its key `instance.key` live in the same directory. Anyone with both can recover credentials. Protect backups like secrets. Never commit them. The worker receives credentials in its process environment. Only the theme preference is stored in browser local storage.
 
-| Section | Changes |
-| --- | --- |
-| `telegram`, `discord` | Replace or disable a token. Keep at least one platform. Review existing links before switching bot identity. |
-| `ai`, `fallback`, `fallback2` | Configure primary and optional retry routes with separate credentials. |
-| `voice`, `search` | Optional OpenAI speech services or Tavily search. |
-| `database` | Change the retention ceiling or update an external URL. Managed credentials are preserved. |
+For a forgotten password, stop the panel, back up the whole directory privately, move `owner` and any `pair` file outside it, then start again and enroll locally. This requires host access. Preserve the key and encrypted settings together. To recover a broken database configuration, restore the matching backup or start a separate empty operator directory and reconfigure with the correct database. Avoid running two consumers.
 
-For automation, `setup` and `configure SECTION` accept `--stdin-json` from a private pipe. Use single-line string values only. Setup accepts `telegram`, `discord`, `provider`, `model`, `base_url` (custom only), `key`, `voice_key`, `database_url`, `retention_days` and a GnuPG `passphrase`. Configure expects only fields for the chosen section plus the passphrase. Never put secrets in arguments, shell history, example files or logs. Credentials are passed to the running service through its environment.
+### Upgrading the previous launcher
 
-## Native Rust and direct deployments
+Back up the old `settings` file, its recovery material, volumes and PostgreSQL first. Stop the previous bot. If Quip detects a legacy file it blocks fresh initialization to preserve access to the existing database. Before making new settings, run `./quip import` in the same native operator directory. This requires GnuPG for the old passphrase or an unlocked Secret Service and `secret-tool` for the keyring. It preserves the source and refuses to replace an existing encrypted store. Verify with `./quip doctor`. Review settings before starting. Old `configure SECTION`, `--store` and `--stdin-json` flows are retired.
 
-With stable Rust and Cargo, `./quip up` starts managed PostgreSQL if needed and runs the bot in the foreground. `./quip run` expects an available database. Install FFmpeg with libopus for native voice. Stop the foreground process with Ctrl+C before stopping its database. Run one consumer per token.
+For a previous managed Compose installation, the import restores the host database password. Starting `./quip docker` uses the existing project and database volume. The new container has its own operator directory. Re-enter platform and provider credentials in the panel after checking the linked conversations. Never create a new database password for an existing volume.
 
-For a supervisor supplying its own environment, use the [direct configuration](../README.md#configuration). Set `QUIP_MANAGED=1` to skip dotenv. Supply the database URL privately. The underlying binary also accepts `mode`, `links`, `unlink SCOPE` and `invite telegram` or `invite discord`. The latter returns only the one-time code. Run it in private. See [deployment and recovery](deployment.md).
+## Direct deployments
+
+`./quip run` and `./quip up` start the worker with saved settings and an already running database. A supervisor can instead use `legba serve` with [direct environment settings](../README.md#configuration). The legacy no-argument service path with `DATABASE_URL` still supports dotenv unless `QUIP_MANAGED=1` is set. See [deployment and recovery](deployment.md).

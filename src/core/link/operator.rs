@@ -1,7 +1,7 @@
 use super::*;
 use sqlx::Row;
 
-pub(super) async fn invite(pool: &PgPool, platform: &str) -> AppResult<String> {
+pub(crate) async fn invite(pool: &PgPool, platform: &str) -> AppResult<String> {
     let code = Uuid::new_v4().simple().to_string();
     sqlx::query("DELETE FROM quip_invitations WHERE expires_at<=now()")
         .execute(pool)
@@ -16,7 +16,7 @@ pub(super) async fn invite(pool: &PgPool, platform: &str) -> AppResult<String> {
     Ok(code)
 }
 
-async fn set_mode(pool: &PgPool, public: bool) -> AppResult<()> {
+pub(crate) async fn set_mode(pool: &PgPool, public: bool) -> AppResult<()> {
     let mut tx = pool.begin().await?;
     sqlx::query("UPDATE quip_instance SET public_join=$1")
         .bind(public)

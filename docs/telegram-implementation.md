@@ -2,9 +2,9 @@
 
 ## Setup
 
-1. Create a bot with `/newbot` in @BotFather. Keep its token private. Run `./quip setup` and follow the [operator guide](setup.md).
+1. Create a bot with `/newbot` in @BotFather. Keep its token private. Follow the [operator guide](setup.md).
 2. Run `./quip telegram`. For automatic group translation, inform members and allow the bot to read ordinary messages. With permission, run `./quip telegram --disable-privacy` or change group privacy via @BotFather `/setprivacy`. Re-add the bot if required. This changes visibility across groups for this bot. Grant permission to send messages and optionally voice notes.
-3. Start Quip. Run `./quip invite telegram` and open the link as a group owner or administrator. Choose the intended group. The link carries a one-time `startgroup` payload. If the bot is already there, use `/setup CODE` with the payload. Group commands may be visible. Avoid exposing unused codes. For a direct chat, send `/start CODE` privately to the bot.
+3. Choose **Vincular chat → Telegram** or run `./quip invite telegram --link` and open the link as a group owner or administrator. Choose the intended group. The link carries a one-time `startgroup` payload. If the bot is already there, use `/setup CODE` with the payload. Group commands may be visible. Avoid exposing unused codes. For a direct chat, send `/start CODE` privately to the bot.
 4. Choose two languages and confirm activation. Reopen `/setup` to edit settings. Use `/setup@BotUsername` where multiple bots are present. Quip verifies group admins through Telegram on each protected change. It ignores anonymous senders and channel posts. A direct chat is controlled by its participant.
 
 **Long polling** means Quip asks Telegram for new messages over an outgoing HTTPS connection. Telegram can hold the request open until a message arrives. Quip immediately asks again. There is no public listener to configure. A full queue leaves unaccepted updates pending. Admission does not guarantee delivery after a process crash.

@@ -1,6 +1,8 @@
 # HTTP reference
 
-Quip serves one [router](../src/app/router.rs). Keep operator routes private. Telegram polling requires no inbound endpoint. Only forward the webhook for legacy installations. Leave secrets out of URLs and logs.
+This inventory covers the worker [router](../src/app/router.rs). Keep operator routes private. Telegram polling requires no inbound endpoint. Only forward the webhook for legacy installations. Leave secrets out of URLs and logs.
+
+The optional [operator panel](setup.md) uses a separate private listener. Its `GET /state` reports enrollment status. Its `POST /api` requires a matching local origin, `X-Quip: panel` and JSON. Operations after login require a session bearer token. Never proxy these routes publicly or log their bodies.
 
 ## Health and webhook
 

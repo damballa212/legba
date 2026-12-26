@@ -6,3 +6,10 @@
 !src/**
 !migrations
 !migrations/**
+!web/Cargo.toml
+!web/Cargo.lock
+!web/src/**
+!web/index.html
+!web/style.css
+!scripts/build-web.sh
+!scripts/install-bindgen.sh

@@ -6,7 +6,7 @@ Start with [issue #1](https://github.com/damballa212/legba/issues/1). Pick one p
 
 For a first pass without services, follow the [offline demo](docs/demo.md). For full verification, use an isolated checkout without a personal `.env` or inherited integration credentials.
 
-1. Prepare stable Rust with rustfmt and Clippy, Python 3.10+, cargo-audit 0.23.0 and FFmpeg with libopus.
+1. Prepare stable Rust with rustfmt, Clippy and the [Wasm toolchain](docs/setup.md#native-panel), Python 3.10+, cargo-audit 0.23.0 and FFmpeg with libopus.
 2. Create an empty, disposable local PostgreSQL 17 database dedicated to this run. Set `TEST_DATABASE_URL` privately in the test shell. Verify the database name and host before running tests. Never use a shared database. Tests apply migrations, write fixtures and can purge rows across entire tables.
 3. Run `./verify.sh` from the repository root. It checks formatting, builds targets, runs strict Clippy, Python checklist tests and Rust tests, then checks dependencies. Cargo and the audit step may need network access. Leave live provider tests disabled.
 4. Record failures and skipped checks. Discard only the dedicated test database after the run. Review the [dependency exceptions](docs/dependency-review.md) when changing dependencies, targets or features.

@@ -14,25 +14,25 @@ use tracing::{info, warn};
 
 #[tokio::main]
 async fn main() -> AppResult<()> {
-    if std::env::var("QUIP_MANAGED").as_deref() != Ok("1") {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    if std::env::args_os().len() == 1 && std::env::var("QUIP_MANAGED").as_deref() != Ok("1") {
         dotenvy::dotenv().ok();
     }
-    let args: Vec<_> = std::env::args().skip(1).collect();
-
-    let config = AppConfig::from_env()?;
-    if args.is_empty() {
-        init_tracing(&config.rust_log);
+    match legba::console::dispatch().await {
+        Ok(true) => {}
+        Ok(false) => return Ok(()),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
     }
-    // Telegram and HTTP clients may use TLS before the Discord gateway starts.
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let config = AppConfig::from_env()?;
+    init_tracing(&config.rust_log);
     let gateway_enabled = config.discord_gateway_enabled;
     let polling = config.telegram_bot_token.is_some() && config.telegram_webhook_secret.is_none();
 
     let pool = connect_pool(config.database_url.expose_secret()).await?;
     run_migrations(&pool).await?;
-    if !args.is_empty() {
-        return legba::core::link::operator(&pool, &args).await;
-    }
     let telegram_bot_username = fetch_telegram_bot_username(&config).await;
     let cleanup_pool = pool.clone();
     let retention_days = config.retention_days;
