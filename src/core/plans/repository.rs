@@ -246,55 +246,6 @@ pub async fn begin_action(pool: &PgPool, plan: &Plan, action: &PlannedAction) ->
     Ok(())
 }
 
-#[instrument(skip_all, name = "plans.list_by_guild")]
-pub async fn list_plans_by_guild(pool: &PgPool, guild_id: &str) -> AppResult<Vec<Plan>> {
-    debug!("listing plans");
-
-    let rows = sqlx::query(
-        r#"
-        SELECT id, guild_id, description, status, created_at, updated_at
-        FROM plans
-        WHERE guild_id = $1
-        ORDER BY created_at DESC
-        LIMIT 50
-        "#,
-    )
-    .bind(guild_id)
-    .fetch_all(pool)
-    .await?;
-
-    let mut plans = Vec::new();
-
-    for row in rows {
-        let status_str: String = row.get("status");
-        let status = match status_str.as_str() {
-            "draft" => PlanStatus::Draft,
-            "validated" => PlanStatus::Validated,
-            "dry_run" => PlanStatus::DryRun,
-            "confirmed" => PlanStatus::Confirmed,
-            "applying" => PlanStatus::Applying,
-            "rolling_back" => PlanStatus::RollingBack,
-            "applied" => PlanStatus::Applied,
-            "rolled_back" => PlanStatus::RolledBack,
-            "cancelled" => PlanStatus::Cancelled,
-            _ => PlanStatus::Reconciliation,
-        };
-
-        plans.push(Plan {
-            id: row.get("id"),
-            guild_id: row.get("guild_id"),
-            description: row.get("description"),
-            status,
-            actions: Vec::new(), // Don't load actions for list view
-            created_at: row.get("created_at"),
-            updated_at: row.get("updated_at"),
-        });
-    }
-
-    debug!(count = plans.len(), "plans listed");
-    Ok(plans)
-}
-
 #[instrument(skip_all, name = "plans.save_execution_steps")]
 pub async fn save_execution_steps(
     pool: &PgPool,

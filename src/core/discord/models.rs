@@ -156,7 +156,7 @@ pub mod permissions {
     pub const MANAGE_GUILD: u64 = 1 << 5;
     pub const MANAGE_ROLES: u64 = 1 << 28;
     pub const MANAGE_WEBHOOKS: u64 = 1 << 29;
-    pub const MANAGE_EMOJIS: u64 = 1 << 30;
+
     pub const KICK_MEMBERS: u64 = 1 << 1;
     pub const BAN_MEMBERS: u64 = 1 << 2;
     pub const MENTION_EVERYONE: u64 = 1 << 17;

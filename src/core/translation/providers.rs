@@ -138,32 +138,6 @@ impl<'a> Providers<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn call_with_fallback(
-    model: &str,
-    fallback_model: Option<&str>,
-    base_url: &str,
-    api_key: &str,
-    fallback_base_url: &str,
-    fallback_api_key: &str,
-    fallback2: Option<&ModelSlot<'_>>,
-    messages: &[serde_json::Value],
-) -> Result<(String, String), AppError> {
-    let primary = ModelSlot {
-        model,
-        base_url,
-        api_key,
-    };
-    let first = fallback_model.map(|model| ModelSlot {
-        model,
-        base_url: fallback_base_url,
-        api_key: fallback_api_key,
-    });
-    let slots = [Some(primary), first, fallback2.copied()];
-    let providers = Providers(slots.into_iter().flatten().collect());
-    providers.run(messages, Task::Chat, Ok).await
-}
-
-#[allow(clippy::too_many_arguments)]
 pub async fn call_translation_with_fallback(
     model: &str,
     fallback_model: Option<&str>,
@@ -288,15 +262,8 @@ pub async fn call_model(
     .map(|(raw, _)| raw)
 }
 
+#[cfg(test)]
 const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
-
-pub async fn call_gemini_native(
-    model: &str,
-    api_key: &str,
-    messages: &[Value],
-) -> Result<String, AppError> {
-    call_model(model, GEMINI_BASE, api_key, messages).await
-}
 
 fn invalid_endpoint() -> AppError {
     AppError::Config("Invalid provider endpoint or model".to_owned())

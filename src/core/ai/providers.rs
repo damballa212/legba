@@ -216,38 +216,6 @@ impl AiClient for OpenAiClient {
     }
 }
 
-#[cfg(test)]
-/// Mock AI client for unit tests only. It is intentionally unavailable in runtime builds.
-pub struct MockAiClient {
-    message: String,
-}
-
-#[cfg(test)]
-impl MockAiClient {
-    pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-}
-
-#[cfg(test)]
-#[async_trait]
-impl AiClient for MockAiClient {
-    async fn analyze(&self, request: &AiAnalysisRequest) -> AppResult<AiAnalysisResponse> {
-        Ok(AiAnalysisResponse {
-            provider: AiProvider::OpenAi,
-            analysis: format!(
-                "{}\n\nMock analysis for: {:?}",
-                self.message, request.analysis_type
-            ),
-            suggestions: vec![],
-            confidence: Some(0.0),
-            tokens_used: Some(0),
-        })
-    }
-}
-
 // OpenAI API response types
 #[derive(Debug, Deserialize)]
 struct OpenAiResponse {

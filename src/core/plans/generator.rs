@@ -186,7 +186,7 @@ fn severity_level(severity: &Severity) -> u8 {
     }
 }
 
-/// Compatibility preview only. Every action has an unresolved target.
+#[cfg(test)]
 pub fn generate_example_plan(guild_id: impl Into<String>) -> Plan {
     let actions = ["welcome", "rules", "announcements"]
         .into_iter()

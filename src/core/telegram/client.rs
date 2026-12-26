@@ -6,9 +6,7 @@ use crate::core::{
     errors::{AppError, AppResult},
 };
 
-use super::models::{
-    TelegramApiResponse, TelegramFile, TelegramSendMessageRequest, TelegramUser, TelegramVoice,
-};
+use super::models::{TelegramApiResponse, TelegramFile, TelegramSendMessageRequest, TelegramUser};
 
 const TELEGRAM_API_BASE: &str = "https://api.telegram.org";
 const TELEGRAM_FILE_BASE: &str = "https://api.telegram.org/file";
@@ -189,8 +187,4 @@ fn parse_telegram_response<T>(response: TelegramApiResponse<T>) -> AppResult<T> 
                 .unwrap_or_else(|| "unknown error".to_owned())
         )))
     }
-}
-
-pub fn telegram_voice_mime_type(voice: &TelegramVoice) -> &str {
-    voice.mime_type.as_deref().unwrap_or("audio/ogg")
 }

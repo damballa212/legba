@@ -16,7 +16,7 @@ pub use execute::{
     RollbackType, execute_plan, rollback_plan,
 };
 pub use from_prompt::generate_plan_from_prompt;
-pub use generator::{GenerationOptions, generate_example_plan, generate_plan_from_audit};
+pub use generator::{GenerationOptions, generate_plan_from_audit};
 pub use models::*;
 pub use repository::*;
 pub use validate::validate_plan;
