@@ -155,9 +155,14 @@ pub async fn dispatch() -> Result<bool> {
         return Ok(false);
     }
     let store = Store::open()?;
+    if matches!(action, Action::Import) {
+        store.import()?;
+        println!("Ajustes importados. Se conserva el original.");
+        return Ok(false);
+    }
     let values = settings::read(&store)?;
     match action {
-        Action::Serve => unreachable!(),
+        Action::Serve | Action::Import => unreachable!(),
         Action::Panel { port, container } => {
             if !cfg!(feature = "panel") {
                 return Err(Failure::Input(
@@ -168,10 +173,6 @@ pub async fn dispatch() -> Result<bool> {
                 return Err(Failure::Invalid);
             }
             super::serve(store, values, container, port).await?;
-        }
-        Action::Import => {
-            store.import()?;
-            println!("Ajustes importados. Se conserva el original.");
         }
         Action::Access => store.issue()?,
         Action::Doctor { online, provider } => {

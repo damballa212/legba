@@ -88,7 +88,7 @@ For a forgotten password, stop the panel, back up the whole directory privately,
 
 ### Upgrading the previous launcher
 
-Back up the old `settings` file, its recovery material, volumes and PostgreSQL first. Stop the previous bot. Before making new settings, run `./quip import` in the same native operator directory. This requires GnuPG for the old passphrase or an unlocked Secret Service and `secret-tool` for the keyring. It preserves the source and refuses to replace an existing encrypted store. Verify with `./quip doctor`. Review settings before starting. Old `configure SECTION`, `--store` and `--stdin-json` flows are retired.
+Back up the old `settings` file, its recovery material, volumes and PostgreSQL first. Stop the previous bot. If Quip detects a legacy file it blocks fresh initialization to preserve access to the existing database. Before making new settings, run `./quip import` in the same native operator directory. This requires GnuPG for the old passphrase or an unlocked Secret Service and `secret-tool` for the keyring. It preserves the source and refuses to replace an existing encrypted store. Verify with `./quip doctor`. Review settings before starting. Old `configure SECTION`, `--store` and `--stdin-json` flows are retired.
 
 For a previous managed Compose installation, the import restores the host database password. Starting `./quip docker` uses the existing project and database volume. The new container has its own operator directory. Re-enter platform and provider credentials in the panel after checking the linked conversations. Never create a new database password for an existing volume.
 

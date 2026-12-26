@@ -99,6 +99,11 @@ impl Store {
     pub fn load(&self) -> Result<Settings> {
         let path = self.0.join("operator.bin");
         if !path.try_exists()? {
+            if self.0.join("settings").try_exists()? {
+                return Err(Failure::Input(
+                    "Se detectó la configuración anterior. Haz una copia y ejecuta ./quip import antes de continuar.",
+                ));
+            }
             return Ok(Settings::new());
         }
         let mut data = fs::read(path)?;
@@ -225,6 +230,20 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_credentials_require_import_before_initialization() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store(dir.path().into());
+        assert!(store.load().unwrap().is_empty());
+        let legacy = dir.path().join("settings");
+        fs::write(&legacy, b"legacy fixture").unwrap();
+        assert!(matches!(store.load(), Err(Failure::Input(_))));
+        assert!(!dir.path().join("operator.bin").exists());
+        assert!(!dir.path().join("instance.key").exists());
+        store.save(&Settings::new()).unwrap();
+        assert!(store.load().unwrap().is_empty());
+        assert_eq!(fs::read(legacy).unwrap(), b"legacy fixture");
+    }
     #[test]
     fn encrypted_state_rejects_corruption_and_missing_keys() {
         let dir = tempfile::tempdir().unwrap();

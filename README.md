@@ -6,6 +6,10 @@
 
 Quip helps people who speak different languages follow the same conversation in Discord and Telegram. It translates eligible messages automatically using a language pair saved in PostgreSQL.
 
+![Quip dashboard in Spanish showing the language pair, voice settings and local preview for a synthetic conversation](docs/panel.png)
+
+*The [private panel](docs/setup.md) in a local test with synthetic chats and example translations.*
+
 - **Discord** translates in enabled server channels. Quip replies to the source message with one or more embeds and keeps the original.
 - **Telegram** replies to messages in linked chats and keeps the originals. Each chat uses one language pair. See the [Telegram guide](docs/telegram-implementation.md).
 - **Optional features** include voice transcription, synthesized speech, bilingual answers to bot mentions and web search for those answers. Availability depends on the configured providers.
