@@ -37,6 +37,7 @@ pub enum AgentTool {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentArguments {
     #[serde(default)]
     pub prompt: Option<String>,
@@ -47,6 +48,7 @@ pub struct AgentArguments {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ParsedAgentDecision {
     pub intent: AgentIntent,
     pub confidence: f32,
@@ -57,9 +59,8 @@ pub struct ParsedAgentDecision {
 }
 
 pub fn parse_agent_decision(content: &str) -> AppResult<ParsedAgentDecision> {
-    let decision: ParsedAgentDecision = serde_json::from_str(content).map_err(|err| {
-        AppError::Validation(format!("invalid agent decision JSON: {err}; raw={content}"))
-    })?;
+    let decision: ParsedAgentDecision = serde_json::from_str(content)
+        .map_err(|_| AppError::Validation("invalid agent decision JSON".to_owned()))?;
 
     if !decision.confidence.is_finite() || !(0.0..=1.0).contains(&decision.confidence) {
         return Err(AppError::Validation(
@@ -79,7 +80,7 @@ pub fn parse_agent_decision(content: &str) -> AppResult<ParsedAgentDecision> {
     Ok(decision)
 }
 
-fn validate_tool_matches_intent(decision: &ParsedAgentDecision) -> AppResult<()> {
+pub(crate) fn validate_tool_matches_intent(decision: &ParsedAgentDecision) -> AppResult<()> {
     let expected = match decision.intent {
         AgentIntent::AnswerQuestion => Some(AgentTool::AiAnalyzeAudit),
         AgentIntent::Audit => Some(AgentTool::GuildAudit),
@@ -142,10 +143,7 @@ pub async fn decide_agent_action(
 
     if !response.status().is_success() {
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(AppError::Discord(format!(
-            "AI agent router error {status}: {body}"
-        )));
+        return Err(AppError::Discord(format!("AI agent router error {status}")));
     }
 
     let raw: Value = response.json().await?;
@@ -210,4 +208,31 @@ Reglas:
         guild_name = structure.guild_name,
         guild_id = structure.guild_id,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_incompatible_tools_even_for_typed_decisions() {
+        let mut decision = ParsedAgentDecision {
+            intent: AgentIntent::Audit,
+            confidence: 1.0,
+            tool: Some(AgentTool::PlansAsk),
+            arguments: AgentArguments::default(),
+            response: None,
+        };
+        assert!(validate_tool_matches_intent(&decision).is_err());
+        decision.intent = AgentIntent::Clarify;
+        assert!(validate_tool_matches_intent(&decision).is_err());
+        decision.tool = None;
+        assert!(validate_tool_matches_intent(&decision).is_ok());
+    }
+
+    #[test]
+    fn rejects_unexpected_arguments_without_echoing_input() {
+        let error = parse_agent_decision(r#"{"intent":"audit","confidence":1,"tool":"guild.audit","arguments":{"guild_id":"sample"}}"#).unwrap_err();
+        assert!(!error.to_string().contains("sample"));
+    }
 }

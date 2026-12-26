@@ -194,3 +194,12 @@ impl fmt::Debug for DiscordClient {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+impl DiscordClient {
+    pub(crate) fn mock(base_url: String) -> Self {
+        let mut client = Self::new("fixture".into()).unwrap();
+        client.base_url = base_url;
+        client
+    }
+}

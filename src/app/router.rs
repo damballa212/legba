@@ -28,7 +28,10 @@ pub fn build_router(state: AppState) -> Router {
     {
         let mut protected = translation_routes().route_layer(axum::middleware::from_fn(bound_api));
         if config.discord_admin_enabled && state.discord.is_some() {
-            protected = protected.merge(discord_admin_routes());
+            protected = protected.merge(discord_admin_routes().route_layer(from_fn_with_state(
+                state.clone(),
+                crate::core::auth::discord::require_owner,
+            )));
         }
         router = router.merge(protected.route_layer(from_fn_with_state(
             state.clone(),
@@ -101,4 +104,67 @@ async fn bound_api(
         return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     next.run(req).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn api_auth_precedes_discord_path_extraction() {
+        // Invalid UTF-8 would fail the Path extractor if the inner layer ran first.
+        let request = Request::get("/guilds/%FF/structure")
+            .body(Body::empty())
+            .unwrap();
+        let response = build_router(AppState::for_tests())
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn api_key_alone_cannot_access_admin_handlers() {
+        let router = build_router(AppState::for_tests());
+        for (method, path) in [
+            ("GET", "structure"),
+            ("GET", "audit-logs"),
+            ("POST", "audit"),
+            ("POST", "plans"),
+            ("GET", "plans/invalid"),
+            ("POST", "plans/invalid/dry-run"),
+            ("POST", "plans/invalid/confirm"),
+            ("POST", "plans/invalid/apply"),
+            ("POST", "plans/invalid/rollback"),
+            ("POST", "plans/generate"),
+            ("POST", "plans/ask"),
+            ("POST", "ai/analyze-audit"),
+            ("POST", "agent"),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("/guilds/1/{path}"))
+                .header("x-api-key", "test-admin-token")
+                .body(Body::empty())
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_admin_routes_are_absent() {
+        let mut state = AppState::for_tests();
+        state.config.discord_admin_enabled = false;
+        let request = Request::get("/guilds/1/structure")
+            .body(Body::empty())
+            .unwrap();
+        let response = build_router(state).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
 }

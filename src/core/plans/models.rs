@@ -14,6 +14,9 @@ pub enum PlanStatus {
     DryRun,
     /// Plan confirmed by a human, ready to apply
     Confirmed,
+    Applying,
+    RollingBack,
+    Reconciliation,
     /// Plan applied successfully
     Applied,
     /// Applied plan was rolled back

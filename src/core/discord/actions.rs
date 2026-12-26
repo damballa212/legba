@@ -6,7 +6,55 @@ use crate::core::{
     errors::{AppError, AppResult},
 };
 
+// Keep an omitted overwrite list distinct from a confirmed empty one.
+#[derive(serde::Deserialize)]
+pub(crate) struct PlanChannel {
+    pub id: String,
+    guild_id: Option<String>,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: super::ChannelType,
+    pub parent_id: Option<String>,
+    pub topic: Option<String>,
+    pub permission_overwrites: Option<Vec<super::PermissionOverwrite>>,
+}
+
 impl DiscordClient {
+    pub(crate) async fn check_member(&self, guild_id: &str, user_id: &str) -> AppResult<()> {
+        let url = format!("{}/guilds/{guild_id}/members/{user_id}", self.base_url);
+        let member: serde_json::Value = self
+            .http
+            .get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if member["user"]["id"].as_str() != Some(user_id) {
+            return Err(AppError::Validation("Unexpected guild member".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn plan_channels(&self, guild_id: &str) -> AppResult<Vec<PlanChannel>> {
+        let url = format!("{}/guilds/{guild_id}/channels", self.base_url);
+        let channels: Vec<PlanChannel> = self
+            .http
+            .get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if channels
+            .iter()
+            .any(|c| c.guild_id.as_deref().is_some_and(|id| id != guild_id))
+        {
+            return Err(AppError::Validation("Unexpected channel guild".into()));
+        }
+        Ok(channels)
+    }
+
     /// Create a category channel
     #[instrument(skip_all, name = "discord.create_category")]
     pub async fn create_category(
@@ -167,6 +215,14 @@ impl DiscordClient {
     /// Move a channel to a different category
     #[instrument(skip_all, name = "discord.move_channel")]
     pub async fn move_channel(&self, channel_id: &str, new_category_id: &str) -> AppResult<()> {
+        self.set_parent(channel_id, Some(new_category_id)).await
+    }
+
+    pub(crate) async fn set_parent(
+        &self,
+        channel_id: &str,
+        new_category_id: Option<&str>,
+    ) -> AppResult<()> {
         let url = format!("{}/channels/{}", self.base_url, channel_id);
         debug!("moving channel");
 
@@ -192,6 +248,14 @@ impl DiscordClient {
     /// Update channel topic
     #[instrument(skip_all, name = "discord.update_topic")]
     pub async fn update_topic(&self, channel_id: &str, new_topic: &str) -> AppResult<()> {
+        self.set_topic(channel_id, Some(new_topic)).await
+    }
+
+    pub(crate) async fn set_topic(
+        &self,
+        channel_id: &str,
+        new_topic: Option<&str>,
+    ) -> AppResult<()> {
         let url = format!("{}/channels/{}", self.base_url, channel_id);
         debug!("updating channel topic");
 

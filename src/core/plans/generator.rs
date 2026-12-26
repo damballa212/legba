@@ -1,9 +1,9 @@
 use tracing::{debug, info};
 
 use crate::core::{
-    discord::{GuildStructure, models::permissions, parse_permissions},
+    discord::{ChannelType, GuildStructure, Role, models::permissions, parse_permissions},
     plans::{ActionKind, Plan, PlannedAction},
-    safety::{AuditFinding, AuditReport, Severity},
+    safety::{ActionableFinding, AuditFinding, AuditReport, Severity},
 };
 
 /// Generate a plan from an audit report.
@@ -24,7 +24,10 @@ pub fn generate_plan_from_audit(
         "generating plan from audit report"
     );
 
+    let structure =
+        structure.filter(|snapshot| snapshot.guild_id == guild_id && report.guild_id == guild_id);
     let mut actions = Vec::new();
+    let mut targets = std::collections::HashSet::new();
 
     let filtered_findings: Vec<&AuditFinding> = report
         .findings
@@ -48,7 +51,10 @@ pub fn generate_plan_from_audit(
         {
             break;
         }
-        if let Some(action) = finding_to_action(finding, &options, structure) {
+        if let Some(snapshot) = structure
+            && let Some(action) = finding_to_action(finding, &options, snapshot)
+            && targets.insert(finding.resource_id.as_deref())
+        {
             actions.push(PlannedAction::new(action));
         }
     }
@@ -58,10 +64,7 @@ pub fn generate_plan_from_audit(
         "plan generation complete"
     );
 
-    let description = format!(
-        "Auto-generated plan from audit: {} findings addressed",
-        actions.len()
-    );
+    let description = format!("Audit plan with {} proposed changes", actions.len());
 
     Plan::new(guild_id, Some(description)).with_actions(actions)
 }
@@ -69,105 +72,38 @@ pub fn generate_plan_from_audit(
 fn finding_to_action(
     finding: &AuditFinding,
     options: &GenerationOptions,
-    structure: Option<&GuildStructure>,
+    structure: &GuildStructure,
 ) -> Option<ActionKind> {
-    match finding.category.as_str() {
-        "organization" => handle_organization_finding(finding, options, structure),
-        "permissions" => handle_permissions_finding(finding, options, structure),
-        "bot" => None, // Hierarchy changes require manual Discord UI intervention
-        _ => {
-            debug!(category = %finding.category, title = %finding.title, "unknown category, skipping");
-            None
+    match finding.actionable(structure)? {
+        ActionableFinding::Uncategorized(channel) if options.fix_organization => {
+            let target = structure.categories.iter().find(|category| {
+                category.channel_type == ChannelType::GuildCategory && category.id != channel.id
+            })?;
+            Some(ActionKind::MoveChannel {
+                channel_id: channel.id.clone(),
+                channel_name: channel.name.clone(),
+                old_category_id: None,
+                new_category_id: target.id.clone(),
+                new_category_name: target.name.clone(),
+            })
         }
+        ActionableFinding::EveryonePermissions(role, mask) if options.fix_dangerous_permissions => {
+            Some(remove_permissions(role, mask))
+        }
+        ActionableFinding::Administrator(role) if options.fix_admin_roles => {
+            Some(remove_permissions(role, permissions::ADMINISTRATOR))
+        }
+        _ => None,
     }
 }
 
-fn handle_organization_finding(
-    finding: &AuditFinding,
-    options: &GenerationOptions,
-    structure: Option<&GuildStructure>,
-) -> Option<ActionKind> {
-    if finding.title.contains("Channel without category") && options.fix_organization {
-        let channel_id = finding.resource_id.as_ref()?;
-        let structure = structure?;
-        // Pick the first available category as the target
-        let target = structure.categories.first()?;
-        let channel_name = structure
-            .channels
-            .iter()
-            .find(|ch| &ch.id == channel_id)
-            .map(|ch| ch.name.clone())
-            .unwrap_or_else(|| channel_id.clone());
-        debug!(
-            channel_id = %channel_id,
-            target_category = %target.id,
-            "generating MoveChannel action"
-        );
-        Some(ActionKind::MoveChannel {
-            channel_id: channel_id.clone(),
-            channel_name,
-            old_category_id: None,
-            new_category_id: target.id.clone(),
-            new_category_name: target.name.clone(),
-        })
-    } else {
-        // Empty-category deletion is not supported via the Discord REST API
-        None
-    }
-}
-
-fn handle_permissions_finding(
-    finding: &AuditFinding,
-    options: &GenerationOptions,
-    structure: Option<&GuildStructure>,
-) -> Option<ActionKind> {
-    let structure = structure?;
-
-    if finding.title.contains("@everyone has dangerous permission")
-        && options.fix_dangerous_permissions
-    {
-        let role_id = finding.resource_id.as_ref()?;
-        let role = structure.roles.iter().find(|r| &r.id == role_id)?;
-        let old_perms = parse_permissions(&role.permissions);
-        let new_perms = old_perms & !permissions::MENTION_EVERYONE;
-        debug!(
-            role_id = %role_id,
-            old_perms,
-            new_perms,
-            "generating ModifyRolePermissions: remove MENTION_EVERYONE"
-        );
-        Some(ActionKind::ModifyRolePermissions {
-            role_id: role_id.clone(),
-            role_name: role.name.clone(),
-            old_permissions: old_perms,
-            new_permissions: new_perms,
-        })
-    } else if finding.title.contains("Role with Administrator permission")
-        && options.fix_admin_roles
-    {
-        let role_id = finding.resource_id.as_ref()?;
-        let role = structure.roles.iter().find(|r| &r.id == role_id)?;
-        // Managed roles (e.g. bot integration roles) cannot be modified via the API
-        if role.managed {
-            debug!(role_id = %role_id, role_name = %role.name, "skipping managed role");
-            return None;
-        }
-        let old_perms = parse_permissions(&role.permissions);
-        let new_perms = old_perms & !permissions::ADMINISTRATOR;
-        debug!(
-            role_id = %role_id,
-            old_perms,
-            new_perms,
-            "generating ModifyRolePermissions: remove ADMINISTRATOR"
-        );
-        Some(ActionKind::ModifyRolePermissions {
-            role_id: role_id.clone(),
-            role_name: role.name.clone(),
-            old_permissions: old_perms,
-            new_permissions: new_perms,
-        })
-    } else {
-        None
+fn remove_permissions(role: &Role, mask: u64) -> ActionKind {
+    let old_permissions = parse_permissions(&role.permissions);
+    ActionKind::ModifyRolePermissions {
+        role_id: role.id.clone(),
+        role_name: role.name.clone(),
+        old_permissions,
+        new_permissions: old_permissions & !mask,
     }
 }
 
@@ -250,32 +186,95 @@ fn severity_level(severity: &Severity) -> u8 {
     }
 }
 
-/// Generate a simple example plan for demonstration
+/// Compatibility preview only. Every action has an unresolved target.
 pub fn generate_example_plan(guild_id: impl Into<String>) -> Plan {
-    let actions = vec![
-        PlannedAction::new(ActionKind::CreateCategory {
-            name: "📋 INFORMACIÓN".to_string(),
-            position: Some(0),
-        }),
-        PlannedAction::new(ActionKind::CreateTextChannel {
-            name: "bienvenida".to_string(),
-            category_id: "PLACEHOLDER_CATEGORY_ID".to_string(),
-            topic: Some("Canal de bienvenida para nuevos miembros".to_string()),
-            position: Some(0),
-        }),
-        PlannedAction::new(ActionKind::CreateTextChannel {
-            name: "reglas".to_string(),
-            category_id: "PLACEHOLDER_CATEGORY_ID".to_string(),
-            topic: Some("Reglas del servidor".to_string()),
-            position: Some(1),
-        }),
-    ];
+    let actions = ["welcome", "rules", "announcements"]
+        .into_iter()
+        .map(|name| {
+            PlannedAction::new(ActionKind::CreateTextChannel {
+                name: name.into(),
+                category_id: String::new(),
+                topic: None,
+                position: None,
+            })
+        })
+        .collect();
+    Plan::new(guild_id, Some("Example preview only".into())).with_actions(actions)
+}
 
-    Plan::new(
-        guild_id,
-        Some("Plan de ejemplo: Organizar canales de información".to_string()),
-    )
-    .with_actions(actions)
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+    use crate::core::{
+        plans::{PlanStatus, prepare_plan_for_confirmation, validate_plan},
+        safety::audit_guild_structure,
+    };
+
+    #[test]
+    fn example_actions_cannot_advance_to_confirmation() {
+        let mut plan = generate_example_plan("123");
+        let validation = validate_plan(&plan);
+        assert!(!validation.valid);
+        for action in &plan.actions {
+            assert!(
+                validation
+                    .errors
+                    .iter()
+                    .any(|error| error.action_id == Some(action.id))
+            );
+        }
+        prepare_plan_for_confirmation(&mut plan);
+        assert_eq!(plan.status, PlanStatus::Draft);
+    }
+
+    #[test]
+    fn everyone_changes_are_combined_and_independent_of_display_text() {
+        let safe = 1 << 10;
+        let original = safe | permissions::MANAGE_CHANNELS | permissions::ADMINISTRATOR;
+        let structure = GuildStructure {
+            guild_id: "123".into(),
+            guild_name: "Test".into(),
+            bot_id: "456".into(),
+            owner_id: "789".into(),
+            categories: vec![],
+            channels: vec![],
+            roles: vec![Role {
+                id: "123".into(),
+                name: "@everyone".into(),
+                permissions: original.to_string(),
+                position: 0,
+                color: 0,
+                managed: false,
+                hoist: false,
+                mentionable: false,
+            }],
+        };
+        let mut report = audit_guild_structure(&structure);
+        for finding in &mut report.findings {
+            finding.title.clear();
+            finding.description.clear();
+        }
+        let generate = |guild: &str| {
+            generate_plan_from_audit(
+                guild,
+                &report,
+                GenerationOptions::aggressive(),
+                Some(&structure),
+            )
+        };
+        assert!(generate("999").actions.is_empty());
+        let plan = generate("123");
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(
+            plan.actions[0].action,
+            ActionKind::ModifyRolePermissions {
+                role_id: "123".into(),
+                role_name: "@everyone".into(),
+                old_permissions: original,
+                new_permissions: safe,
+            }
+        );
+    }
 }
 
 #[cfg(test)]

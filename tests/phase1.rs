@@ -129,7 +129,7 @@ async fn protected_routes_reject_missing_api_token() {
 }
 
 #[tokio::test]
-async fn protected_routes_accept_admin_bearer_token_and_reach_handler() {
+async fn discord_admin_rejects_api_token_without_owner_proof() {
     let state = AppState::for_tests();
     let app = build_router(state);
 
@@ -148,5 +148,5 @@ async fn protected_routes_accept_admin_bearer_token_and_reach_handler() {
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

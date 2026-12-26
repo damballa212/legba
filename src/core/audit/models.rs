@@ -159,12 +159,12 @@ fn default_page_size() -> u32 {
 impl AuditLogQuery {
     /// Get the offset for pagination
     pub fn offset(&self) -> i64 {
-        ((self.page.saturating_sub(1)) * self.page_size) as i64
+        i64::from(self.page.saturating_sub(1)) * self.limit()
     }
 
     /// Get the limit for pagination (capped at 100)
     pub fn limit(&self) -> i64 {
-        self.page_size.min(100) as i64
+        i64::from(self.page_size.clamp(1, 100))
     }
 }
 
@@ -188,6 +188,8 @@ pub struct PaginationInfo {
 
 impl PaginationInfo {
     pub fn new(page: u32, page_size: u32, total_count: i64) -> Self {
+        let page = page.max(1);
+        let page_size = page_size.clamp(1, 100);
         let total_pages = ((total_count as f64) / (page_size as f64)).ceil() as u32;
         Self {
             page,

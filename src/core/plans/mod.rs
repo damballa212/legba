@@ -2,6 +2,7 @@ pub mod dry_run;
 pub mod execute;
 pub mod from_prompt;
 pub mod generator;
+pub mod lifecycle;
 pub mod models;
 pub mod repository;
 pub mod validate;

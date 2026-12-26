@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use crate::core::discord::GuildStructure;
+use super::validate::validate_plan;
+use crate::core::discord::{Channel, GuildStructure, Role};
 use crate::core::plans::models::{
     ActionKind, DryRunAction, DryRunResult, DryRunSummary, Plan, PlanStatus, PlannedAction,
 };
@@ -15,10 +16,13 @@ pub fn dry_run_plan(plan: &Plan) -> DryRunResult {
 }
 
 pub fn dry_run_plan_with_structure(plan: &Plan, structure: &GuildStructure) -> DryRunResult {
+    if plan.guild_id != structure.guild_id {
+        return dry_run_plan(plan);
+    }
     dry_run_plan_with_lookup(plan, &DisplayLookup::from_structure(structure))
 }
 
-fn dry_run_plan_with_lookup(plan: &Plan, lookup: &DisplayLookup) -> DryRunResult {
+fn dry_run_plan_with_lookup(plan: &Plan, lookup: &DisplayLookup<'_>) -> DryRunResult {
     let actions: Vec<DryRunAction> = plan
         .actions
         .iter()
@@ -52,6 +56,9 @@ pub fn prepare_plan_for_confirmation_with_structure(
     plan: &mut Plan,
     structure: &GuildStructure,
 ) -> DryRunResult {
+    if plan.guild_id != structure.guild_id {
+        return dry_run_plan(plan);
+    }
     let result = dry_run_plan_with_structure(plan, structure);
 
     apply_dry_run_result(plan, &result);
@@ -59,17 +66,17 @@ pub fn prepare_plan_for_confirmation_with_structure(
 }
 
 fn apply_dry_run_result(plan: &mut Plan, result: &DryRunResult) {
+    if !validate_plan(plan).valid {
+        return;
+    }
     plan.status = PlanStatus::DryRun;
     plan.updated_at = time::OffsetDateTime::now_utc();
-
-    for action in &mut plan.actions {
-        if let Some(dry_run_action) = result.actions.iter().find(|item| item.id == action.id) {
-            action.dry_run_note = Some(dry_run_action.note.clone());
-        }
+    for (action, preview) in plan.actions.iter_mut().zip(&result.actions) {
+        action.dry_run_note = Some(preview.note.clone());
     }
 }
 
-fn simulate_action(planned: &PlannedAction, lookup: &DisplayLookup) -> DryRunAction {
+fn simulate_action(planned: &PlannedAction, lookup: &DisplayLookup<'_>) -> DryRunAction {
     let described = describe_action(&planned.action, lookup);
     let is_sensitive = planned.action.is_sensitive();
 
@@ -83,32 +90,38 @@ fn simulate_action(planned: &PlannedAction, lookup: &DisplayLookup) -> DryRunAct
 }
 
 #[derive(Default)]
-struct DisplayLookup {
-    channels: HashMap<String, String>,
+struct DisplayLookup<'a> {
+    channels: HashMap<&'a str, &'a Channel>,
+    roles: HashMap<&'a str, &'a Role>,
 }
 
-impl DisplayLookup {
-    fn from_structure(structure: &GuildStructure) -> Self {
+impl<'a> DisplayLookup<'a> {
+    fn from_structure(structure: &'a GuildStructure) -> Self {
         let channels = structure
             .channels
             .iter()
             .chain(structure.categories.iter())
-            .map(|channel| (channel.id.clone(), format!("#{}", channel.name)))
+            .map(|channel| (channel.id.as_str(), channel))
             .collect();
-        Self { channels }
+        let roles = structure
+            .roles
+            .iter()
+            .map(|role| (role.id.as_str(), role))
+            .collect();
+        Self { channels, roles }
     }
 
     fn channel(&self, id: &str) -> String {
         self.channels
             .get(id)
-            .cloned()
+            .map(|channel| format!("#{}", channel.name))
             .unwrap_or_else(|| "el canal indicado".to_owned())
     }
 
     fn category(&self, id: &str) -> String {
         self.channels
             .get(id)
-            .cloned()
+            .map(|channel| format!("#{}", channel.name))
             .unwrap_or_else(|| "la categoría indicada".to_owned())
     }
 }
@@ -119,7 +132,7 @@ struct DescribedAction {
     note: String,
 }
 
-fn describe_action(action: &ActionKind, lookup: &DisplayLookup) -> DescribedAction {
+fn describe_action(action: &ActionKind, lookup: &DisplayLookup<'_>) -> DescribedAction {
     match action {
         ActionKind::CreateCategory { name, position } => {
             let pos_info = position
@@ -154,7 +167,7 @@ fn describe_action(action: &ActionKind, lookup: &DisplayLookup) -> DescribedActi
                 kind: "create_text_channel".to_owned(),
                 note: format!(
                     "Crearía el canal de texto #{name}{topic_info}{pos_info} dentro de {category}. \
-                     Se puede revertir eliminando el canal."
+                     Al revertir se elimina el canal y su contenido."
                 ),
             }
         }
@@ -173,33 +186,48 @@ fn describe_action(action: &ActionKind, lookup: &DisplayLookup) -> DescribedActi
                 kind: "create_voice_channel".to_owned(),
                 note: format!(
                     "Crearía el canal de voz «{name}»{pos_info} dentro de {category}. \
-                     Se puede revertir eliminando el canal."
+                     Al revertir se elimina el canal y su contenido."
                 ),
             }
         }
 
         ActionKind::RenameChannel {
-            old_name, new_name, ..
-        } => DescribedAction {
-            label: format!("Renombrar #{old_name} a #{new_name}"),
-            kind: "rename_channel".to_owned(),
-            note: format!(
-                "Renombraría el canal #{old_name} a #{new_name}. \
+            channel_id,
+            old_name,
+            new_name,
+        } => {
+            let old_name = lookup
+                .channels
+                .get(channel_id.as_str())
+                .map_or(old_name, |ch| &ch.name);
+            DescribedAction {
+                label: format!("Renombrar #{old_name} a #{new_name}"),
+                kind: "rename_channel".to_owned(),
+                note: format!(
+                    "Renombraría el canal #{old_name} a #{new_name}. \
                  Se puede revertir restaurando el nombre #{old_name}."
-            ),
-        },
+                ),
+            }
+        }
 
         ActionKind::MoveChannel {
             channel_name,
             new_category_name,
             old_category_id,
-            ..
+            channel_id,
+            new_category_id,
         } => {
-            let from_info = if old_category_id.is_some() {
-                " (actualmente en otra categoría)".to_owned()
-            } else {
-                " (sin categoría)".to_owned()
-            };
+            let current = lookup.channels.get(channel_id.as_str());
+            let channel_name = current.map_or(channel_name, |ch| &ch.name);
+            let new_category_name = lookup
+                .channels
+                .get(new_category_id.as_str())
+                .map_or(new_category_name, |ch| &ch.name);
+            let from_info = current
+                .map_or(old_category_id, |ch| &ch.parent_id)
+                .as_deref()
+                .map(|id| format!(" (en {})", lookup.category(id)))
+                .unwrap_or_else(|| " (sin categoría)".to_owned());
             DescribedAction {
                 label: format!("Mover #{channel_name} a «{new_category_name}»"),
                 kind: "move_channel".to_owned(),
@@ -240,7 +268,10 @@ fn describe_action(action: &ActionKind, lookup: &DisplayLookup) -> DescribedActi
             old_topic,
             new_topic,
         } => {
-            let from_info = old_topic
+            let from_info = lookup
+                .channels
+                .get(channel_id.as_str())
+                .map_or(old_topic, |ch| &ch.topic)
                 .as_deref()
                 .map(|t| format!("«{t}»"))
                 .unwrap_or_else(|| "sin descripción".to_owned());
@@ -259,45 +290,105 @@ fn describe_action(action: &ActionKind, lookup: &DisplayLookup) -> DescribedActi
             role_name,
             old_permissions,
             new_permissions,
-            ..
-        } => DescribedAction {
-            label: format!("Modificar permisos de «{role_name}»"),
-            kind: "modify_role_permissions".to_owned(),
-            note: format!(
-                "Modificaría los permisos del rol «{role_name}» de {old_permissions} a {new_permissions}. \
-                 ⚠ Acción sensible: cambia permisos de rol. \
-                 Se puede revertir restaurando el valor original ({old_permissions})."
-            ),
-        },
+            role_id,
+        } => {
+            let current = lookup.roles.get(role_id.as_str());
+            let role_name = current.map_or(role_name, |role| &role.name);
+            let old_permissions = current
+                .and_then(|role| role.permissions.parse::<u64>().ok())
+                .unwrap_or(*old_permissions);
+            DescribedAction {
+                label: format!("Modificar permisos de «{role_name}»"),
+                kind: "modify_role_permissions".to_owned(),
+                note: format!(
+                    "Modificaría los permisos del rol «{role_name}» de {old_permissions} a {new_permissions}. \
+                 ⚠ Acción sensible. Bits añadidos={}, retirados={}. \
+                 Se puede revertir restaurando los permisos previos.",
+                    new_permissions & !old_permissions,
+                    old_permissions & !new_permissions
+                ),
+            }
+        }
 
         ActionKind::SetChannelPermissions {
+            channel_id,
             channel_name,
+            overwrite_id,
             overwrite_name,
+            overwrite_type,
             allow,
             deny,
-            ..
         } => {
-            let mut parts = Vec::new();
-            if *allow != 0 {
-                parts.push(format!("permite bits={allow}"));
-            }
-            if *deny != 0 {
-                parts.push(format!("deniega bits={deny}"));
-            }
-            let summary = if parts.is_empty() {
-                "sin cambios de bits".to_owned()
-            } else {
-                parts.join(", ")
+            let current = lookup.channels.get(channel_id.as_str());
+            let channel_name = current.map_or(channel_name, |ch| &ch.name);
+            let before = match current {
+                None => "estado previo desconocido".to_owned(),
+                Some(channel) => channel
+                    .permission_overwrites
+                    .iter()
+                    .find(|entry| {
+                        entry.id == *overwrite_id && entry.overwrite_type == *overwrite_type
+                    })
+                    .map(|entry| format!("permitir={}, denegar={}", entry.allow, entry.deny))
+                    .unwrap_or_else(|| "sin excepción".to_owned()),
             };
             DescribedAction {
                 label: format!("Permisos en #{channel_name} para {overwrite_name}"),
                 kind: "set_channel_permissions".to_owned(),
                 note: format!(
-                    "Establecería overrides de permisos en #{channel_name} para {overwrite_name}: {summary}. \
-                     ⚠ Acción sensible: cambia acceso al canal. \
-                     Se puede revertir eliminando el override."
+                    "⚠ Acción sensible. En #{channel_name}, los permisos de {overwrite_name} cambiarían de {before} a permitir={allow}, denegar={deny}. \
+                     Al revertir se restaura la excepción anterior o se elimina la nueva."
                 ),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::discord::{ChannelType, PermissionOverwrite};
+
+    #[test]
+    fn overwrite_preview_shows_current_and_proposed_permissions() {
+        let structure = GuildStructure {
+            guild_id: "1".into(),
+            guild_name: "Test".into(),
+            owner_id: "4".into(),
+            bot_id: "5".into(),
+            roles: vec![],
+            categories: vec![],
+            channels: vec![Channel {
+                id: "2".into(),
+                name: "chat".into(),
+                channel_type: ChannelType::GuildText,
+                position: 0,
+                parent_id: None,
+                topic: None,
+                permission_overwrites: vec![PermissionOverwrite {
+                    id: "3".into(),
+                    overwrite_type: 0,
+                    allow: "32".into(),
+                    deny: "16".into(),
+                }],
+            }],
+        };
+        let plan = Plan::new("1", None).with_actions(vec![PlannedAction::new(
+            ActionKind::SetChannelPermissions {
+                channel_id: "2".into(),
+                channel_name: "stale".into(),
+                overwrite_id: "3".into(),
+                overwrite_name: "staff".into(),
+                overwrite_type: 0,
+                allow: 128,
+                deny: 64,
+            },
+        )]);
+        let preview = dry_run_plan_with_structure(&plan, &structure);
+        assert_eq!(preview.summary.sensitive_actions, 1);
+        let note = &preview.actions[0].note;
+        for part in ["#chat", "=32", "=16", "=128", "=64", "revertir"] {
+            assert!(note.contains(part));
         }
     }
 }

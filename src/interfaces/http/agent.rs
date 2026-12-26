@@ -8,9 +8,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     app::AppState,
     core::{
-        agent::{AgentIntent, AgentTool, ParsedAgentDecision, decide_agent_action},
+        agent::{
+            AgentIntent, ParsedAgentDecision, decide_agent_action, validate_tool_matches_intent,
+        },
         ai::{AiAnalysisRequest, AiAnalysisResponse, AnalysisType, OpenAiClient},
         audit::{AuditLogQuery, AuditLogRepository, AuditLogResponse, PaginationInfo},
+        auth::discord::authorize_plan,
         errors::AppError,
         plans::{
             GenerationOptions, Plan, ValidationResult, generate_plan_from_audit,
@@ -72,10 +75,14 @@ pub async fn run_agent(
         .await
         .map_err(AppErrorResponse)?;
 
+    if structure.guild_id != guild_id {
+        return Err(AppError::Unauthorized("Guild mismatch".into()).into());
+    }
     let decision = decide_agent_action(message, &structure, &state.config)
         .await
         .map_err(AppErrorResponse)?;
 
+    validate_tool_matches_intent(&decision)?;
     let payload = match decision.intent {
         AgentIntent::Clarify => AgentPayload::Clarify {
             question: decision
@@ -83,20 +90,13 @@ pub async fn run_agent(
                 .clone()
                 .unwrap_or_else(|| "Necesito mas detalle para ayudarte.".to_owned()),
         },
-        AgentIntent::AnswerQuestion => {
-            require_tool(&decision, AgentTool::AiAnalyzeAudit)?;
-            AgentPayload::Answer {
-                analysis: answer_question(&state, &guild_id, message).await?,
-            }
-        }
-        AgentIntent::Audit => {
-            require_tool(&decision, AgentTool::GuildAudit)?;
-            AgentPayload::Audit {
-                report: audit_guild_structure(&structure),
-            }
-        }
+        AgentIntent::AnswerQuestion => AgentPayload::Answer {
+            analysis: answer_question(&state, &guild_id, message).await?,
+        },
+        AgentIntent::Audit => AgentPayload::Audit {
+            report: audit_guild_structure(&structure),
+        },
         AgentIntent::GeneratePlan => {
-            require_tool(&decision, AgentTool::PlansAsk)?;
             let prompt = decision
                 .arguments
                 .prompt
@@ -107,34 +107,16 @@ pub async fn run_agent(
             AgentPayload::Plan { plan, validation }
         }
         AgentIntent::GenerateAuditPlan => {
-            require_tool(&decision, AgentTool::PlansGenerate)?;
             let mode = decision.arguments.mode.as_deref().unwrap_or("default");
             let (plan, validation) = create_audit_plan(&state, &guild_id, &structure, mode).await?;
             AgentPayload::Plan { plan, validation }
         }
-        AgentIntent::ShowLogs => {
-            require_tool(&decision, AgentTool::AuditLogs)?;
-            AgentPayload::Logs {
-                logs: load_logs(&state, &guild_id).await?,
-            }
-        }
+        AgentIntent::ShowLogs => AgentPayload::Logs {
+            logs: load_logs(&state, &guild_id).await?,
+        },
     };
 
     Ok((StatusCode::OK, Json(AgentResponse { decision, payload })))
-}
-
-fn require_tool(
-    decision: &ParsedAgentDecision,
-    expected: AgentTool,
-) -> Result<(), AppErrorResponse> {
-    if decision.tool == Some(expected.clone()) {
-        Ok(())
-    } else {
-        Err(AppErrorResponse(AppError::Validation(format!(
-            "agent selected {:?} but {:?} was required",
-            decision.tool, expected
-        ))))
-    }
 }
 
 async fn answer_question(
@@ -197,8 +179,12 @@ async fn create_prompt_plan(
     let mut plan = generate_plan_from_prompt(prompt, structure, &state.config)
         .await
         .map_err(AppErrorResponse)?;
+    if plan.guild_id != structure.guild_id {
+        return Err(AppError::Unauthorized("Plan guild mismatch".into()).into());
+    }
     let validation = validate_plan(&plan);
     if validation.valid {
+        authorize_plan(state.discord_client()?, &plan).await?;
         prepare_plan_for_confirmation_with_structure(&mut plan, structure);
     }
 
@@ -226,8 +212,12 @@ async fn create_audit_plan(
 
     let report = audit_guild_structure(structure);
     let mut plan = generate_plan_from_audit(guild_id, &report, options, Some(structure));
+    if plan.guild_id != structure.guild_id {
+        return Err(AppError::Unauthorized("Plan guild mismatch".into()).into());
+    }
     let validation = validate_plan(&plan);
     if validation.valid {
+        authorize_plan(state.discord_client()?, &plan).await?;
         prepare_plan_for_confirmation_with_structure(&mut plan, structure);
     }
     let pool = state

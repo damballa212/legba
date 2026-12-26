@@ -1,5 +1,5 @@
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State},
     http::StatusCode,
 };
@@ -10,15 +10,14 @@ use uuid::Uuid;
 
 use crate::{
     app::AppState,
+    core::auth::discord::VerifiedOwner,
     core::{
         audit::{AuditAction, AuditLog, AuditLogRepository, AuditStatus},
         errors::AppError,
         plans::{
-            ActionKind, ExecutionStepStatus, GenerationOptions, Plan, PlanStatus, PlannedAction,
-            RollbackData, generate_example_plan, generate_plan_from_audit,
-            generate_plan_from_prompt, load_execution_steps, load_plan,
-            prepare_plan_for_confirmation_with_structure, rollback_plan, save_execution_steps,
-            save_plan, update_execution_step_status, update_plan_status, validate_plan,
+            ActionKind, GenerationOptions, Plan, PlanStatus, PlannedAction,
+            generate_plan_from_audit, generate_plan_from_prompt, lifecycle, load_plan,
+            prepare_plan_for_confirmation_with_structure, save_plan, transition, validate_plan,
         },
         safety::{Severity, audit_guild_structure},
     },
@@ -61,6 +60,7 @@ pub struct GetPlanResponse {
 /// to PostgreSQL immediately; no in-memory fallback is allowed.
 #[instrument(skip_all, name = "http.create_plan")]
 pub async fn create_plan(
+    Extension(owner): Extension<VerifiedOwner>,
     State(state): State<AppState>,
     Path(guild_id): Path<String>,
     Json(body): Json<CreatePlanRequest>,
@@ -88,6 +88,7 @@ pub async fn create_plan(
         AuditStatus::Failed
     };
     log_audit(
+        &owner.0,
         pool,
         &guild_id,
         AuditAction::CreatePlan,
@@ -136,13 +137,14 @@ pub async fn get_plan(
 /// description of what *would* happen, including reversibility notes.
 #[instrument(skip_all, name = "http.dry_run_plan")]
 pub async fn dry_run(
+    Extension(owner): Extension<VerifiedOwner>,
     State(state): State<AppState>,
     Path((guild_id, plan_id)): Path<(String, Uuid)>,
 ) -> Result<Json<DryRunResponse>, AppErrorResponse> {
     info!("running dry-run");
 
     let pool = required_pool(&state)?;
-    let mut plan = load_plan(pool, plan_id).await.map_err(AppErrorResponse)?;
+    let plan = load_plan(pool, plan_id).await.map_err(AppErrorResponse)?;
 
     if plan.guild_id != guild_id {
         return Err(AppErrorResponse(AppError::NotFound(format!(
@@ -150,6 +152,8 @@ pub async fn dry_run(
         ))));
     }
 
+    let mut plan = plan;
+    let original_status = plan.status;
     // Refuse to dry-run an invalid plan
     let validation = validate_plan(&plan);
     if !validation.valid {
@@ -159,13 +163,15 @@ pub async fn dry_run(
         ))));
     }
 
+    crate::core::auth::discord::authorize_plan(state.discord_client()?, &plan).await?;
     let structure = state
         .discord_client()?
         .get_guild_structure(&guild_id)
         .await
         .map_err(AppErrorResponse)?;
     let result = prepare_plan_for_confirmation_with_structure(&mut plan, &structure);
-    save_plan(pool, &plan).await.map_err(AppErrorResponse)?;
+    plan.status = original_status;
+    transition(pool, &plan, PlanStatus::DryRun).await?;
 
     info!(
         total_actions = result.summary.total_actions,
@@ -175,6 +181,7 @@ pub async fn dry_run(
 
     // Log audit entry
     log_audit(
+        &owner.0,
         pool,
         &guild_id,
         AuditAction::DryRunPlan,
@@ -216,13 +223,14 @@ pub struct ApplyPlanResponse {
 /// This is the human approval step before applying changes to Discord.
 #[instrument(skip_all, name = "http.confirm_plan")]
 pub async fn confirm_plan(
+    Extension(owner): Extension<VerifiedOwner>,
     State(state): State<AppState>,
     Path((guild_id, plan_id)): Path<(String, Uuid)>,
 ) -> Result<Json<ConfirmPlanResponse>, AppErrorResponse> {
     info!("confirming plan");
 
     let pool = required_pool(&state)?;
-    let mut plan = load_plan(pool, plan_id).await.map_err(AppErrorResponse)?;
+    let plan = load_plan(pool, plan_id).await.map_err(AppErrorResponse)?;
 
     if plan.guild_id != guild_id {
         return Err(AppErrorResponse(AppError::NotFound(format!(
@@ -238,17 +246,14 @@ pub async fn confirm_plan(
         ))));
     }
 
-    // Update status to confirmed
-    plan.status = PlanStatus::Confirmed;
-    plan.updated_at = time::OffsetDateTime::now_utc();
-
-    // Save to database
-    save_plan(pool, &plan).await.map_err(AppErrorResponse)?;
+    crate::core::auth::discord::authorize_plan(state.discord_client()?, &plan).await?;
+    transition(pool, &plan, PlanStatus::Confirmed).await?;
 
     info!("plan confirmed");
 
     // Log audit entry
     log_audit(
+        &owner.0,
         pool,
         &guild_id,
         AuditAction::ConfirmPlan,
@@ -270,13 +275,14 @@ pub async fn confirm_plan(
 /// Logs the execution to audit_logs and updates the plan status.
 #[instrument(skip_all, name = "http.apply_plan")]
 pub async fn apply_plan(
+    Extension(owner): Extension<VerifiedOwner>,
     State(state): State<AppState>,
     Path((guild_id, plan_id)): Path<(String, Uuid)>,
 ) -> Result<Json<ApplyPlanResponse>, AppErrorResponse> {
     info!("applying plan");
 
     let pool = required_pool(&state)?;
-    let mut plan = load_plan(pool, plan_id).await.map_err(AppErrorResponse)?;
+    let plan = load_plan(pool, plan_id).await.map_err(AppErrorResponse)?;
 
     if plan.guild_id != guild_id {
         return Err(AppErrorResponse(AppError::NotFound(format!(
@@ -284,41 +290,12 @@ pub async fn apply_plan(
         ))));
     }
 
-    // Execute plan
-    let result = crate::core::plans::execute_plan(&plan, state.discord_client()?)
-        .await
-        .map_err(AppErrorResponse)?;
-
-    // Update plan status
-    plan.status = if result.success {
-        PlanStatus::Applied
-    } else {
-        PlanStatus::Cancelled
-    };
-    plan.updated_at = time::OffsetDateTime::now_utc();
-
-    // Save to database
-    save_plan(pool, &plan).await.map_err(AppErrorResponse)?;
-
-    // Log execution to audit_logs
-    if let Some(rollback_data) = &result.rollback_data {
-        save_execution_steps(pool, &plan, &rollback_data.actions)
-            .await
-            .map_err(AppErrorResponse)?;
+    if !validate_plan(&plan).valid || plan.status != PlanStatus::Confirmed {
+        return Err(AppError::PlanNotConfirmed(plan_id).into());
     }
-
-    // Log execution to audit_logs
-    crate::core::plans::log_plan_execution(
-        pool,
-        plan_id,
-        &guild_id,
-        None, // TODO: Add user_id from auth
-        result.success,
-        result.actions_executed,
-        result.actions_failed,
-    )
-    .await
-    .map_err(AppErrorResponse)?;
+    let discord = state.discord_client()?;
+    crate::core::auth::discord::authorize_plan(discord, &plan).await?;
+    let result = lifecycle::apply(pool, &plan, discord).await?;
 
     let message = if result.success {
         format!(
@@ -346,6 +323,7 @@ pub async fn apply_plan(
         AuditStatus::Failed
     };
     log_audit(
+        &owner.0,
         pool,
         &guild_id,
         AuditAction::ApplyPlan,
@@ -391,6 +369,7 @@ pub struct RollbackResponse {
 
 #[instrument(skip_all, name = "http.rollback_plan")]
 pub async fn rollback(
+    Extension(owner): Extension<VerifiedOwner>,
     State(state): State<AppState>,
     Path((guild_id, plan_id)): Path<(String, Uuid)>,
 ) -> Result<Json<RollbackResponse>, AppErrorResponse> {
@@ -412,58 +391,9 @@ pub async fn rollback(
         ))));
     }
 
-    let steps = load_execution_steps(pool, plan_id)
-        .await
-        .map_err(AppErrorResponse)?;
-    let rollback_actions = steps
-        .iter()
-        .filter_map(|step| {
-            (step.status == ExecutionStepStatus::Applied)
-                .then(|| step.rollback_action.clone())
-                .flatten()
-        })
-        .collect::<Vec<_>>();
-
-    if rollback_actions.is_empty() {
-        return Err(AppErrorResponse(AppError::Validation(
-            "no rollback data available for this plan".to_owned(),
-        )));
-    }
-
-    let rollback_data = RollbackData {
-        plan_id,
-        actions: rollback_actions,
-    };
-    let result = rollback_plan(&guild_id, &rollback_data, state.discord_client()?)
-        .await
-        .map_err(AppErrorResponse)?;
-
-    for action_result in &result.action_results {
-        if let Some(step) = steps
-            .iter()
-            .find(|step| step.action_id == action_result.action_id)
-        {
-            let status = if action_result.success {
-                ExecutionStepStatus::RolledBack
-            } else {
-                ExecutionStepStatus::RollbackFailed
-            };
-            update_execution_step_status(
-                pool,
-                step.id,
-                status,
-                action_result.error_message.as_deref(),
-            )
-            .await
-            .map_err(AppErrorResponse)?;
-        }
-    }
-
-    if result.success {
-        update_plan_status(pool, plan.id, PlanStatus::RolledBack)
-            .await
-            .map_err(AppErrorResponse)?;
-    }
+    let discord = state.discord_client()?;
+    crate::core::auth::discord::authorize_plan(discord, &plan).await?;
+    let result = lifecycle::rollback(pool, &plan, discord).await?;
 
     let status_for_log = if result.success {
         AuditStatus::Success
@@ -471,6 +401,7 @@ pub async fn rollback(
         AuditStatus::Failed
     };
     log_audit(
+        &owner.0,
         pool,
         &guild_id,
         AuditAction::RollbackPlan,
@@ -545,6 +476,7 @@ pub struct AuditSummary {
 /// Can optionally run a fresh audit or use provided options.
 #[instrument(skip_all, name = "http.generate_plan")]
 pub async fn generate_plan(
+    Extension(owner): Extension<VerifiedOwner>,
     State(state): State<AppState>,
     Path(guild_id): Path<String>,
     Json(body): Json<GeneratePlanRequest>,
@@ -592,9 +524,7 @@ pub async fn generate_plan(
 
         (plan, Some(summary))
     } else {
-        // Generate example plan
-        let plan = generate_example_plan(&guild_id);
-        (plan, None)
+        return Err(AppError::Validation("Executable plans require a current audit".into()).into());
     };
 
     // Validate the generated plan
@@ -627,6 +557,7 @@ pub async fn generate_plan(
     }
 
     log_audit(
+        &owner.0,
         pool,
         &guild_id,
         AuditAction::CreatePlan,
@@ -659,13 +590,16 @@ fn required_pool(state: &AppState) -> Result<&sqlx::PgPool, AppErrorResponse> {
 }
 
 async fn log_audit(
+    actor: &str,
     pool: &sqlx::PgPool,
     guild_id: &str,
     action: AuditAction,
     status: AuditStatus,
     metadata: serde_json::Value,
 ) {
-    let audit_log = AuditLog::new(guild_id, action, status).with_metadata(metadata);
+    let audit_log = AuditLog::new(guild_id, action, status)
+        .with_actor(actor)
+        .with_metadata(metadata);
     let repo = AuditLogRepository::new(pool.clone());
     if repo.create(&audit_log).await.is_err() {
         error!("failed to create audit log");
@@ -690,6 +624,7 @@ pub struct AskPlanResponse {
 /// Converts a natural language request into a plan using the AI.
 #[instrument(skip_all, name = "http.ask_plan")]
 pub async fn ask_plan(
+    Extension(owner): Extension<VerifiedOwner>,
     State(state): State<AppState>,
     Path(guild_id): Path<String>,
     Json(body): Json<AskPlanRequest>,
@@ -722,6 +657,7 @@ pub async fn ask_plan(
     save_plan(pool, &plan).await.map_err(AppErrorResponse)?;
 
     log_audit(
+        &owner.0,
         pool,
         &guild_id,
         AuditAction::CreatePlan,

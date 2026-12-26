@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use crate::core::discord::{
-    ChannelType, GuildStructure, has_permission, parse_permissions, permissions,
+    Channel, ChannelType, GuildStructure, Role, has_permission, parse_permissions, permissions,
 };
 
 /// Severity level for audit findings
@@ -189,6 +189,75 @@ fn check_roles_with_administrator(structure: &GuildStructure) -> Vec<AuditFindin
         .collect()
 }
 
+const DANGEROUS_PERMISSIONS: [(u64, &str); 8] = [
+    (permissions::ADMINISTRATOR, "Administrator"),
+    (permissions::MANAGE_CHANNELS, "Manage Channels"),
+    (permissions::MANAGE_GUILD, "Manage Server"),
+    (permissions::MANAGE_ROLES, "Manage Roles"),
+    (permissions::MANAGE_WEBHOOKS, "Manage Webhooks"),
+    (permissions::KICK_MEMBERS, "Kick Members"),
+    (permissions::BAN_MEMBERS, "Ban Members"),
+    (permissions::MENTION_EVERYONE, "Mention Everyone"),
+];
+
+/// Actionable findings verified against the supplied guild snapshot.
+pub(crate) enum ActionableFinding<'a> {
+    Uncategorized(&'a Channel),
+    EveryonePermissions(&'a Role, u64),
+    Administrator(&'a Role),
+}
+
+impl AuditFinding {
+    // Keep the public report shape. Category and severity identify candidate checks,
+    // but only the actual resource state can authorize a proposed change.
+    pub(crate) fn actionable<'a>(
+        &self,
+        structure: &'a GuildStructure,
+    ) -> Option<ActionableFinding<'a>> {
+        let id = self.resource_id.as_ref()?;
+        match (self.category.as_str(), self.severity) {
+            ("organization", Severity::Low) => structure
+                .channels
+                .iter()
+                .find(|ch| {
+                    &ch.id == id
+                        && ch.parent_id.is_none()
+                        && !matches!(
+                            ch.channel_type,
+                            ChannelType::GuildCategory | ChannelType::Unknown(_)
+                        )
+                })
+                .map(ActionableFinding::Uncategorized),
+            ("permissions", Severity::Critical) => {
+                let role = structure
+                    .everyone_role()
+                    .filter(|role| &role.id == id && !role.managed)?;
+                let permissions = parse_permissions(&role.permissions);
+                let mask = DANGEROUS_PERMISSIONS
+                    .iter()
+                    .fold(0, |mask, &(bit, _)| mask | bit);
+                let dangerous = permissions & mask;
+                (dangerous != 0).then_some(ActionableFinding::EveryonePermissions(role, dangerous))
+            }
+            ("permissions", Severity::High) => structure
+                .roles
+                .iter()
+                .find(|role| {
+                    &role.id == id
+                        && role.id != structure.guild_id
+                        && !role.managed
+                        && role.position < structure.bot_role_position()
+                        && has_permission(
+                            parse_permissions(&role.permissions),
+                            permissions::ADMINISTRATOR,
+                        )
+                })
+                .map(ActionableFinding::Administrator),
+            _ => None,
+        }
+    }
+}
+
 /// Check @everyone role for dangerous permissions
 fn check_everyone_dangerous_permissions(structure: &GuildStructure) -> Vec<AuditFinding> {
     let Some(everyone) = structure.everyone_role() else {
@@ -198,18 +267,7 @@ fn check_everyone_dangerous_permissions(structure: &GuildStructure) -> Vec<Audit
     let perms = parse_permissions(&everyone.permissions);
     let mut findings = Vec::new();
 
-    let dangerous_perms = [
-        (permissions::ADMINISTRATOR, "Administrator"),
-        (permissions::MANAGE_CHANNELS, "Manage Channels"),
-        (permissions::MANAGE_GUILD, "Manage Server"),
-        (permissions::MANAGE_ROLES, "Manage Roles"),
-        (permissions::MANAGE_WEBHOOKS, "Manage Webhooks"),
-        (permissions::KICK_MEMBERS, "Kick Members"),
-        (permissions::BAN_MEMBERS, "Ban Members"),
-        (permissions::MENTION_EVERYONE, "Mention Everyone"),
-    ];
-
-    for (perm_bit, perm_name) in dangerous_perms {
+    for (perm_bit, perm_name) in DANGEROUS_PERMISSIONS {
         if has_permission(perms, perm_bit) {
             findings.push(
                 AuditFinding::new(
