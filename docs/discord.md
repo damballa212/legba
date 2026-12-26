@@ -6,9 +6,9 @@ Quip translates messages in server channels after an administrator enables trans
 
 1. Create a Discord application and bot. Enable **Message Content Intent** in the Developer Portal. Install the bot on the server with the `bot` scope.
 2. Limit the bot to a test channel. Grant **View Channel**, **Read Message History**, **Send Messages** and **Embed Links**. Add **Send Messages in Threads** only for threads. Leave **Administrator** and **Manage Messages** off.
-3. Follow the [local setup](../README.md#quickstart) with stable Rust, Cargo and PostgreSQL. Run `cp -n .env.example .env` from the checkout root and set `DATABASE_URL`. Keep credentials local.
+3. Follow the [local setup](../README.md#quickstart) with stable Rust, Cargo and PostgreSQL. Keep the generated or existing `.env` private.
 4. Set `DISCORD_BOT_TOKEN` and `DISCORD_GATEWAY_ENABLED=true`. Leave `DISCORD_ADMIN_ENABLED=false`, `API_ADMIN_TOKEN` unset and Telegram settings empty for Discord alone.
-5. Configure text below, then run `cargo run`. Startup applies migrations. Restart after environment changes.
+5. Configure text below, then run `cargo run --locked`. Startup applies migrations. Restart after environment changes.
 
 ## Providers and spending
 
@@ -20,11 +20,13 @@ Set a spending limit with the provider and check usage after the first translati
 
 Use `!quip help` or `!quip ayuda`. The existing `!aiadmin` prefix also works. Run commands in the target channel. Members can check status. The server owner or a member with Administrator can change shared settings.
 
-1. Run `!quip translation activate es ja` for Spanish and Japanese. Omitting both codes selects the same pair. Append `ru` to translate Russian into Spanish. See [supported languages](language-matrix.md).
+1. Run `!quip translation activate es ja` for Spanish and Japanese. Omitting both codes replaces the saved pair with `DISCORD_DEFAULT_LANG_A` and `DISCORD_DEFAULT_LANG_B` (initially `es` and `ja`). Append `ru` to translate Russian into Spanish. See [supported languages](language-matrix.md).
 2. Check `!quip translation status` or `!quip traducción estado`. Send a short Spanish sentence and verify a Japanese reply.
 3. Run `!quip translation deactivate` to stop automatic translation. Mentions work independently with a saved pair. They require both `!quip mentions on` and `!quip assistant on`. Use `!quip mentions off` to stop them. [Search](../README.md#conversation-preferences) is a separate opt-in.
 
 ## Voice and memory
+
+For ordinary messages Quip translates the text and processes the first matching audio attachment separately. A mixed message can incur two translation requests plus transcription. If transcription is disabled or fails, the text can still be translated. Long translations and bilingual answers can span multiple replies.
 
 For voice replies, add **Attach Files** and **Send Voice Messages**. Put `ffmpeg` on PATH and configure `WHISPER_BASE_URL`, `WHISPER_MODEL` and `WHISPER_API_KEY` for transcription. Inputs must fit both 10 MiB and 300 seconds. Quip posts the transcript and translation before attempting speech. Configure `TTS_BASE_URL`, `TTS_MODEL` and `TTS_API_KEY` only for [spoken replies](../README.md#voice-requirements).
 

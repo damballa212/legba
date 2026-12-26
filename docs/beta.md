@@ -11,6 +11,13 @@
 - Translation history defaults to off. A retention sweep covers conversation records and written reply tracking. A bounded queue limits concurrent work.
 - Quip keeps the [Legba executable and health identifiers](../README.md#legba-compatibility). Experimental Discord administration defaults to off.
 
+## Upgrade changes
+
+- Review [operations and restore steps](deployment.md). HTTP and the development database now bind to loopback by default. Compose requires `POSTGRES_PASSWORD`. With AI enabled, invalid configured fallback and voice routes stop startup.
+- The standard binary excludes Discord administration. Only a build with `--features discord-admin` accepts `DISCORD_ADMIN_ENABLED=true`. Migration history remains shared. Review [owner checks and plan restrictions](admin-auth.md) before isolated testing.
+- Discord now accepts configurable default languages and processes ordinary text alongside the first audio attachment. Telegram translates voice captions and separates explicit [forum topics](telegram-implementation.md#scope-and-limits). Older chat history stays at chat level. Both platforms split long bilingual replies.
+- HTTP translation and chat now limit trimmed input to 16 KiB. Check [route contracts](http.md). Rust consumers should review removed helpers, including `ActorContext`, `authorize_operation` and `create_ai_client`, feature-gated modules and changes to Telegram message types before upgrading.
+
 ## Risks and limits
 
 - AI can send content to primary and fallback providers even with history disabled. Local metadata can identify conversations. Older records may contain text. Review [privacy and retention](privacy.md) before changing settings.

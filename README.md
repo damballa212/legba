@@ -1,6 +1,8 @@
 # Quip
 
-[Discord setup](docs/discord.md) · [Telegram setup](docs/telegram-implementation.md) · [Synthetic demo](docs/demo.md) · [Beta notes](docs/beta.md) · [Contributing](CONTRIBUTING.md)
+[Discord setup](docs/discord.md) · [Telegram setup](docs/telegram-implementation.md) · [Operations](docs/deployment.md) · [HTTP reference](docs/http.md) · [Synthetic demo](docs/demo.md) · [Beta notes](docs/beta.md) · [Contributing](CONTRIBUTING.md)
+
+**Beta candidate.** The guides below describe this checkout. Use the same revision for source, migrations and examples. The [beta notes](docs/beta.md) cover risks and recovery.
 
 Quip helps people who speak different languages follow the same conversation in Discord and Telegram. It translates eligible messages automatically using a language pair saved in PostgreSQL.
 
@@ -16,17 +18,27 @@ One Rust process serves HTTP and optionally runs the Discord Gateway. The platfo
 
 ## Quickstart
 
-For a local HTTP check, use stable Rust with Cargo and PostgreSQL. From the checkout root, create a local environment file if needed.
+For example, a Discord administrator runs `!quip translation activate es en`. Ana writes “¿Jugamos mañana?” and Quip replies “Shall we play tomorrow?” in the same channel. Both messages stay visible. This example is synthetic.
+
+### Fresh local database
+
+Start from the checkout root with stable Rust, Cargo, Python 3.10+, Docker Compose and free local ports 5432 and 8080. Use a clean shell without inherited bot, database or provider settings. For an unmerged candidate, check out the corresponding pull request branch first.
 
 ```sh
-cp -n .env.example .env
+python3 scripts/init_local.py
+docker compose up -d --wait postgres
+cargo run --locked
 ```
 
-1. Set `DATABASE_URL` to a development database. To use the bundled database, run `docker compose up -d postgres` and wait for it to become healthy. Match the connection settings in [docker-compose.yml](docker-compose.yml).
-2. Leave the bot tokens and `API_ADMIN_TOKEN` empty. Only the health endpoint is available until you enable an integration.
-3. Set `APP_HOST=127.0.0.1` and `APP_PORT=8080`. Leave `AI_ENABLED=false` and the Telegram token unset for this check. Keep credentials out of version control.
+The initializer creates a private `.env` with a random password for a new PostgreSQL 17 volume. It refuses to overwrite an existing file. Keep it private. Both HTTP and the published database port default to loopback. Quip applies migrations on startup. With the generated settings only health is available.
 
-Run `cargo run`. Quip applies database migrations on startup. From another terminal, run the following check.
+### Existing database
+
+Skip the initializer. Preserve an existing `.env` or create one with `(umask 077 && cp -n .env.example .env)`. Set `DATABASE_URL` privately. For an existing Compose volume also set `POSTGRES_PASSWORD` to its current password. Changing the file cannot rotate that password. Check the [upgrade and recovery guide](docs/deployment.md) before running `cargo run --locked`.
+
+### Check the service
+
+From another terminal run the following check.
 
 ```sh
 curl -fsS http://127.0.0.1:8080/health
@@ -50,7 +62,7 @@ Use [the environment template](.env.example) as a starting point. [AppConfig](sr
 
 Blank provider settings use defaults. Keys can be inherited only within the same origin (scheme, host and effective port). Set a dedicated key for each different origin. Check [provider routing](docs/privacy.md#provider-routing) before sharing any content.
 
-Enable the translation API under `/guilds` with `API_ADMIN_TOKEN` via a bearer token or `X-API-Key`. Keep the API private. Only the Telegram webhook needs public ingress for Telegram.
+Enable the translation API under `/guilds` with `API_ADMIN_TOKEN` via a bearer token or `X-API-Key`. Keep the API private. See the [route inventory and request examples](docs/http.md). Only the Telegram webhook needs public ingress for Telegram.
 
 ### Platform modes and upgrades
 
@@ -61,11 +73,13 @@ Enable the translation API under `/guilds` with `API_ADMIN_TOKEN` via a bearer t
 | Both | Both sets of settings. Each platform keeps separate conversations. |
 | HTTP only | Leave bot tokens empty. Set `API_ADMIN_TOKEN` for authenticated translation and chat. |
 
-Enable AI and configure a text provider to translate in any mode. Set boolean switches to `true` or `false` or omit them. Blank optional credentials count as absent. Invalid addresses, ports, missing paired Telegram settings and enabled integrations with missing credentials fail at startup.
+Enable AI and configure a text provider to translate in any mode. Set boolean switches to `true` or `false` or omit them. Blank optional credentials count as absent. Startup checks the bind address and port, required platform credentials and primary translation endpoint and key when AI is enabled. With AI enabled, each configured fallback model or voice URL also needs a valid endpoint and matching credentials at startup. Quip cannot verify account access, model support or remaining credit locally. Health alone does not check delivery.
+
+`APP_HOST` defaults to `127.0.0.1`. Review any deployment that relies on a different bind address. `APP_PORT` takes precedence over `PORT` and defaults to 8080. Set `RUST_LOG` to control logging. The default log level is `info` and the default model is `openai/gpt-4o-mini`.
 
 On upgrade, retain the existing database and check [retention and rollback](docs/privacy.md#rollback) before starting. Keep the old token names. Set explicit voice URLs to keep using voice. The old unused transcription fallback setting has no effect. Text providers share an HTTP pool with a 15-second deadline across distinct model attempts. Missing or malformed JSON can advance to the next configured fallback.
 
-**Experimental administration** includes server structure, audits, agent, plans and administrative AI routes. They return 404 by default, even with a valid API token. Leave `DISCORD_ADMIN_ENABLED=false` until the separate administration review is complete. For isolated compatibility tests, the routes require `DISCORD_ADMIN_ENABLED=true`, `DISCORD_BOT_TOKEN`, `API_ADMIN_TOKEN` and [proof of the guild owner’s identity](docs/admin-auth.md). Use `DISCORD_GATEWAY_ENABLED=false` to avoid starting a listener on Discord. Revert the admin switch and restart to remove these routes. This keeps existing plans and audit data in PostgreSQL. The regular transcription routes never publish to Discord. To request Discord speech delivery, use the owner-only [transcribe-and-post route](docs/admin-auth.md#speech-delivery).
+**Experimental administration** includes server structure, audits, agent, plans and administrative AI routes. They return 404 by default, even with a valid API token. Leave `DISCORD_ADMIN_ENABLED=false` until the separate administration review is complete. For isolated compatibility tests, build with `cargo build --locked --features discord-admin`. Enabling administration on a standard build fails at startup. The routes require `DISCORD_ADMIN_ENABLED=true`, `DISCORD_BOT_TOKEN`, `API_ADMIN_TOKEN` and [proof of the guild owner’s identity](docs/admin-auth.md). Use `DISCORD_GATEWAY_ENABLED=false` to avoid starting a listener on Discord. Revert the admin switch and restart to remove these routes. This keeps existing plans and audit data in PostgreSQL. The regular transcription routes never publish to Discord. To request Discord speech delivery, use the owner-only [transcribe-and-post route](docs/admin-auth.md#speech-delivery).
 
 ## Voice requirements
 
@@ -73,6 +87,7 @@ Enable text translation and make `ffmpeg` available on the process PATH, even fo
 
 - Transcription requires an endpoint supporting `/audio/transcriptions`. Configure `WHISPER_BASE_URL`, `WHISPER_API_KEY` and `WHISPER_MODEL` (default `whisper-1`).
 - Synthesized replies require `/audio/speech` with PCM output and Ogg/Opus encoding. Configure `TTS_BASE_URL`, `TTS_API_KEY` and `TTS_MODEL` (default `tts-1`). Each service needs its own explicit base URL to opt in. It can reuse the translation key only on the same origin. Leave both URLs empty to disable voice.
+- Choose a default provider voice with `TTS_VOICE`. Per-language overrides such as `TTS_VOICES=ja=nova,ru=onyx` take priority. Without either override Quip uses the built-in selection.
 - Discord and Telegram send the transcript and translation as text before attempting speech. Failed synthesis leaves that text in place.
 
 ## Discord commands
@@ -87,8 +102,8 @@ The Gateway ignores bots and direct messages. The [work queue](docs/work.md) lim
 
 | Command | Effect | Who can use it |
 | --- | --- | --- |
-| `!quip translation activate es ja` | Enable Spanish and Japanese in this channel. These are also the defaults when both codes are omitted. | Server admins |
-| `!quip translation status` | Show this channel's translation status and configured languages. | Server members |
+| `!quip translation activate es ja` | Enable Spanish and Japanese in this channel. Omitting both codes sets the configured defaults (`DISCORD_DEFAULT_LANG_A=es` and `DISCORD_DEFAULT_LANG_B=ja`), replacing any previous pair. | Server admins |
+| `!quip translation status` | Show status. Saved languages are displayed while enabled. | Server members |
 | `!quip translation deactivate` | Disable translation in this channel. | Server admins |
 
 Run commands in the channel you want to inspect or change. A leading channel mention may confirm the current channel. Quip rejects mentions of other channels. To add Russian as an extra language, use `!quip translation activate es ja ru`.
@@ -99,12 +114,12 @@ Spanish aliases are `traduccion` or `traducción` with `activar`, `estado` or `d
 
 New conversations use neutral tone. See [profiles and glossary](docs/profiles.md) for regional settings and upgrade behavior, and the [language matrix](docs/language-matrix.md) for the ten languages and direction rules. The first two languages must be distinct. Extra languages translate into the first language.
 
-All commands below target the current Discord channel or Telegram chat. Each user controls their own language hint. Only administrators can change shared settings.
+The commands below target the current Discord channel, Telegram chat or [forum topic](docs/telegram-implementation.md#scope-and-limits). Each user controls their own language hint. Only administrators can change shared settings.
 
 | Command | Effect |
 | --- | --- |
 | `!quip language` or `!quip idioma` | Inspect your saved language when history is enabled. |
-| `!quip language fr` | Set or correct your language hint. It expires with the speaker record. |
+| `!quip language fr` | Set or correct your language hint while history is enabled. It expires with the speaker record. |
 | `!quip language forget` or `!quip idioma olvidar` | Delete your hint even when history is off. Future messages can re-establish it if history is enabled. |
 | `!quip mentions on` and `!quip assistant on` | Enable both switches to answer mentions. Both default to off. |
 | `!quip search on` | Allow the assistant to submit questions to Tavily when a search key is present. Off by default. |
@@ -127,9 +142,9 @@ Quip is the product name. See the [name review](docs/identity.md) before distrib
 
 Use stable Rust with rustfmt and Clippy, Python 3.10+, cargo-audit 0.23.0, FFmpeg with libopus and an empty **disposable** PostgreSQL database. Supply `TEST_DATABASE_URL` in the shell. Tests run migrations and write sample data. They never fall back to the application's `DATABASE_URL`.
 
-Run [`./verify.sh`](./verify.sh) for formatting, compilation, strict Clippy, PR checklist tests, the Rust suite and [dependency review](docs/dependency-review.md). CI uses the same script with an ephemeral PostgreSQL 17 service. The three live provider tests remain opt-in and require dedicated credentials.
+Run [`./verify.sh`](./verify.sh) for formatting, compilation, strict Clippy, PR and documentation tests, default build smoke tests, the full Rust suite with `discord-admin` and [dependency review](docs/dependency-review.md). CI uses the same script with an ephemeral PostgreSQL 17 service. The three live provider tests remain opt-in and require dedicated credentials.
 
-Each pull request should reference [the roadmap](https://github.com/damballa212/legba/issues/1), identify its primary task and include the completed [checklist](.github/PULL_REQUEST_TEMPLATE.md). List additional task IDs in the description. The checklist job checks structure and completion. Reviewers verify the evidence.
+Link a [roadmap](https://github.com/damballa212/legba/issues/1) task or another [tracked issue](CONTRIBUTING.md) and include the completed [checklist](.github/PULL_REQUEST_TEMPLATE.md). List additional task IDs in the description. The checklist job checks structure and completion. Reviewers verify the evidence.
 
 ## License
 

@@ -1,12 +1,14 @@
 # Discord HTTP administration
 
-Administration is off by default. Enabling it requires `DISCORD_ADMIN_ENABLED=true`, `DISCORD_BOT_TOKEN` and `API_ADMIN_TOKEN`. Translation, chat and transcription keep their existing API authentication.
+Compile with `cargo build --locked --features discord-admin` for isolated tests. The standard binary excludes this module. Enabling it requires `DISCORD_ADMIN_ENABLED=true`, `DISCORD_BOT_TOKEN` and `API_ADMIN_TOKEN`. Translation, chat and transcription keep their existing API authentication.
 
 Use HTTPS. Send the API token in `Authorization` with the Bearer scheme or in `X-API-Key`. Send the guild owner's separate OAuth2 access token with the `identify` scope in one `X-Discord-Access-Token` header, without a prefix. Redact all three headers in proxy and application logs.
 
 Quip checks the API token first. It removes the Discord header and uses the shared client without redirects to identify the user at Discord's `/users/@me`. The bot independently retrieves the guild and verifies both memberships. Only the current human owner can proceed. Missing or ambiguous credentials, failed lookups and identity mismatches deny access.
 
 The optional [audit smoke test](../test_ai.sh) expects the owner token in the local environment as `DISCORD_ACCESS_TOKEN`, together with `GUILD_ID` and `API_ADMIN_TOKEN`. It contacts Discord and the configured AI provider, so run it only with explicit permission in a test guild.
+
+Audit findings for `@everyone` and managed roles require manual review. Automatic proposals skip those changes. Quip rejects empty or unauthorized action sets before saving or previewing a proposal. Inspect every proposed change and review the rollback limits below before confirming.
 
 ## Speech delivery
 

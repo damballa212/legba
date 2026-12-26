@@ -2,7 +2,7 @@
 
 Use one PostgreSQL database across workers. Pass the incoming message ID and
 the full conversation key from `conversation::discord(guild, channel)` or
-`telegram_context_id(chat_id)` to `delivery::claim`. Raw channel IDs can
+`InboundTelegramMessage::context_id()` to `delivery::claim`. Raw channel IDs can
 collide across platforms. The key assumes one bot identity per platform.
 
 ## Caller contract
@@ -27,7 +27,7 @@ and sending can lose a reply. A multi-part reply can remain incomplete.
 Recovery requires another incoming event because there is no stored payload
 or replay queue. The record covers one written reply per inbound message.
 Edits with the same ID are also suppressed. Voice and other side effects
-are outside this mechanism.
+are outside this mechanism. Telegram records written delivery before optional speech. Discord uses the persistent claim for duplicate suppression so a released pre-send failure can be retried on a repeat event.
 
 ## Storage and expiry
 

@@ -34,11 +34,15 @@ def validate(body: str) -> list[str]:
         else:
             current.append(line)
 
-    if "Refs #1" not in header:
-        errors.append("Include a separate line with Refs #1.")
+    refs = [line for line in header if line.startswith("Refs ")]
     tasks = [line for line in header if line.startswith("Task:")]
-    if len(tasks) != 1 or not re.fullmatch(r"Task: +F(?:[0-6]\.[1-5]|[1-3]\.6)", tasks[0]):
-        errors.append("Specify one task, for example Task: F0.4.")
+    if len(refs) != 1 or not re.fullmatch(r"Refs #[1-9][0-9]*", refs[0]):
+        errors.append("Reference one issue on a separate line, for example Refs #1.")
+    elif refs[0] == "Refs #1":
+        if len(tasks) != 1 or not re.fullmatch(r"Task: +F(?:[0-6]\.[1-5]|[1-3]\.6)", tasks[0]):
+            errors.append("Specify one roadmap task, for example Task: F0.4.")
+    elif len(tasks) != 1 or tasks[0] != "Task: " + refs[0].split()[1]:
+        errors.append("Repeat the linked issue number as the task, for example Task: #42.")
 
     for name in DETAILS:
         details = [line.strip(" -*_~`.:!?") for line in sections.get(name, [])]

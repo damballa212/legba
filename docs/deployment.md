@@ -1,0 +1,37 @@
+# Running Quip from source
+
+Start with the [local health check](../README.md#quickstart). Use the same revision for the executable, migrations and settings. The development Compose file runs PostgreSQL only. A new database needs a unique password. The named volume survives container restarts. Preserve the existing credentials and volume when upgrading.
+
+## Prepare a single instance
+
+1. Use stable Rust with Cargo and run `cargo build --locked --release --bin legba`. Keep `target/release/legba` and the revision ID together. Include FFmpeg with libopus on PATH for voice. Leave Discord administration out of the standard build.
+2. Use a dedicated service account with private configuration. Give Quip a separate PostgreSQL database with permission to run migrations. Keep test databases separate. Check for inherited settings and unintended `.env` files in the working directory and its parents.
+3. Keep the HTTP service on `127.0.0.1:8080` by default. A proxy in another network namespace needs an explicitly reachable listener. Restrict access before changing `APP_HOST`. For [Telegram](telegram-implementation.md#setup), forward only `POST /telegram/webhook` over HTTPS with its secret header. Keep operator routes and PostgreSQL private. [Discord](discord.md#setup) needs outbound connectivity only.
+4. Start one consumer per platform to preserve [queue ordering](work.md). Use a supervisor that records exit status and limits restart attempts. Keep request bodies, tokens and provider URLs with credentials out of logs. Monitor failures, HTTP 429 responses and delayed deliveries.
+5. Confirm `GET /health` returns `{"status":"ok","service":"legba"}`. Check enabled integrations separately in an approved test conversation. Verify a translation, pause and resume translation, then check any enabled voice or assistant features. Stop on missing replies or unexpected data sharing.
+
+## Rehearse backup and restore
+
+Before any upgrade, pause writes and preserve the previous executable and private configuration. Set `RETENTION_DAYS` deliberately. Startup applies migrations and can immediately [purge expired records](privacy.md#retention-and-purge), including old history when recording is disabled. The default window is seven days.
+
+Use PostgreSQL client tools compatible with the server. In a new protected directory outside the checkout, select the source using `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE` with a private password file when needed. Verify the selected database first.
+
+```sh
+umask 077
+psql -X -v ON_ERROR_STOP=1 -c 'SELECT current_database(), current_user'
+pg_dump -Fc -f quip-before.dump
+```
+
+Switch to an isolated restore server, verify the target and use a fresh database name. Stop on any error. Never restore over a live database.
+
+```sh
+createdb quip_restore
+pg_restore --exit-on-error --no-owner -d quip_restore quip-before.dump
+psql -X -v ON_ERROR_STOP=1 -d quip_restore -c 'SELECT count(*) FROM _sqlx_migrations WHERE success'
+```
+
+Compare migration counts and representative application row counts with the source. Run the candidate against the restored copy with bot and provider credentials unset before changing the original. Give the backup the same access controls as the database and define when it will expire.
+
+## Recovery
+
+Pause ingress and stop the candidate before switching binaries. Queued jobs can be lost. Check [uncertain deliveries](delivery.md) before replaying anything. Verify the previous binary and settings against a compatible isolated copy. If needed, restore the pre-upgrade snapshot into a fresh database. Reconcile subsequent writes, deletions and retention changes before routing traffic. Check health and the approved integration tests again. Raising retention cannot recover deleted rows.

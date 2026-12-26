@@ -24,6 +24,14 @@ class ChecklistTests(unittest.TestCase):
         for task in ("F0.1", "F0.4", "F1.6", "F2.6", "F3.6", "F6.5"):
             self.assertEqual(check_pr.validate(VALID.replace("F0.4", task)), [])
 
+    def test_non_roadmap_contributions_keep_the_checklist(self):
+        external = VALID.replace("Refs #1", "Refs #42").replace("F0.4", "#42")
+        self.assertEqual(check_pr.validate(external), [])
+        for bad in (external.replace("Task: #42", "Task: #41"),
+                    external.replace("[X]", "[ ]"), external + "\n- [ ] Missing evidence",
+                    "Refs #3\n" + external):
+            self.assertTrue(check_pr.validate(bad))
+
     def test_invalid_header(self):
         for value in ("F0.0", "F0.6", "F4.6", "F5.6", "F6.6", "F7.1", "F1.10", "F0.?", "F1.2\nTask: F2.1"):
             self.assertTrue(check_pr.validate(VALID.replace("F0.4", value)))

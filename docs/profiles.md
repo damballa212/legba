@@ -3,7 +3,7 @@
 New conversations use neutral language and preserve the speaker's register.
 The migration assigns `legacy` once to each saved Discord channel (including
 disabled channels) and Telegram chat. A chat using implicit defaults has no
-saved configuration and stays neutral. Existing settings are untouched.
+saved configuration and stays neutral. Existing settings are untouched. Explicit Telegram forum topics start neutral and do not inherit a saved chat profile or glossary.
 
 Administrators can inspect and change settings in the current conversation.
 Both command names and actions below are supported.
@@ -36,5 +36,5 @@ separate user message. The system prompt forbids following instructions in
 those fields. Keep sensitive information out of the glossary.
 
 Use the same conversation key for commands and translation reads, from
-`conversation::discord(guild, channel)` or `telegram_context_id(chat_id)`.
+`conversation::discord(guild, channel)` or `InboundTelegramMessage::context_id()`.
 An empty key reads as neutral and cannot store settings.

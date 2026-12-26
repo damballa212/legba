@@ -13,12 +13,14 @@ For a first pass without services, follow the [offline demo](docs/demo.md). For 
 
 ## Pull request checklist
 
-Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Keep `Refs #1` and one primary task on separate lines above the headings. For example, this documentation task uses
+Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md). For roadmap work keep `Refs #1` and one primary task on separate lines above the headings. For example, this documentation task uses
 
 ```text
 Refs #1
 Task: F6.3
 ```
+
+For a contribution outside the roadmap, search for a matching issue first. Replace both header lines with the same issue number, for example `Refs #42` and `Task: #42`. The evidence and checklist requirements are the same.
 
 Mention additional task IDs in the description. Keep the original headings and checkbox wording. Check each item only after completing it.
 

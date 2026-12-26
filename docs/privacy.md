@@ -15,7 +15,7 @@
 
 Use HTTPS and keep secrets out of URLs, logs and source control. [Provider settings](../src/core/config.rs) accept HTTP or HTTPS base URLs without embedded credentials, query strings or fragments. Explicit keys take precedence. Inheritance requires an identical scheme, host and effective port. Different paths on that origin can share a key.
 
-- Translation can inherit the shared AI key. Fallbacks check the shared AI key first, then the translation key. A missing primary key prevents translation and chat. A fallback without a matching key is skipped.
+- Translation can inherit the shared AI key. Fallbacks check the shared AI key first, then the translation key. When AI is enabled, an invalid primary route, a configured fallback model without a usable route or a voice URL without matching credentials prevents startup.
 - Transcription and speech require explicit service URLs. Leave `WHISPER_BASE_URL` empty to disable transcription. Each service can inherit a key only from translation. For a different origin, provide the corresponding `WHISPER_API_KEY` or `TTS_API_KEY` to use that service.
 - The [text client](../src/core/translation/providers.rs) uses native Gemini requests for `gemini-` models on the HTTPS Google Generative Language endpoint at the root, `/v1` or `/v1beta`. Other routes use the configured chat completions endpoint. A model name alone does not change the destination.
 
@@ -27,9 +27,11 @@ Use HTTPS and keep secrets out of URLs, logs and source control. [Provider setti
 | `translation_history` | With `HISTORY_ENABLED=true`, accepted source text or transcripts and their translations are stored together. Quip prunes to eight pairs per conversation after writes and includes up to five recent pairs in a prompt. |
 | `translation_speakers` | With history enabled, Quip can store a sender ID, language and last-seen time per conversation. New writes omit display names. |
 
-History is shared across participants in a conversation. Discord and HTTP API keys are scoped separately by platform, guild and channel. Telegram uses the chat ID. An API translation without a usable channel ID skips all three tables. Restrict access to the admin API because callers supply conversation identifiers.
+History is shared across participants in a conversation. Discord and HTTP API keys are scoped separately by platform, guild and channel. Telegram uses the chat ID and adds the thread ID for [explicit forum topics](telegram-implementation.md#scope-and-limits). An API translation without a usable channel ID skips all three tables. Restrict access to the admin API because callers supply conversation identifiers.
 
 The translation tables do not store audio. The separate profile and assistant settings persist until changed or deleted. Matching glossary terms can accompany the message to text providers. Use fictional terms when testing. Operational logs can contain identifiers, timing and provider diagnostics. Restrict access and set separate retention for logs, backups, chat settings and administrative audit records.
+
+The [written delivery journal](delivery.md) also stores conversation and message identifiers, a claim ID, state and timestamps, even with history disabled. Old chat-level records stay at chat scope. Include both old and topic-specific keys in retention reviews.
 
 ## Retention and purge
 
@@ -37,7 +39,7 @@ The translation tables do not store audio. The separate profile and assistant se
 
 The [privacy migration](../migrations/202612250001_translation_privacy.sql) leaves existing data in place. Older events may contain text and identities. Turning history off stops context reads and writes. Unexpired rows can become available again if history is re-enabled.
 
-For an immediate manual purge, pause writers and have an authorized database operator confirm the database, scope and backup policy. In one transaction, count matching rows in all three tables, delete only the intended rows by `channel_id` and verify the counts before committing. Roll back on any mismatch. Use the stored keys, including any legacy identifiers. Current keys are `telegram:<chat>`, `discord:<guild byte length>:<guild>:<channel>` and `api:<guild byte length>:<guild>:<channel>`. There is no user-level filter for history pairs. A conversation purge affects all participants.
+For an immediate manual purge, pause writers and have an authorized database operator confirm the database, scope and backup policy. In one transaction, count matching rows in all three tables, delete only the intended rows by `channel_id` and verify the counts before committing. Roll back on any mismatch. Use the stored keys, including any legacy identifiers. Current keys are `telegram:<chat>`, `telegram:<chat>:topic:<id>`, `discord:<guild byte length>:<guild>:<channel>` and `api:<guild byte length>:<guild>:<channel>`. There is no user-level filter for history pairs. A conversation purge affects all participants.
 
 Handle copies on platforms, with providers and in backups separately. Purging Quip's tables does not retract replies or erase those copies.
 
