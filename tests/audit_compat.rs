@@ -1,3 +1,5 @@
+#![cfg(feature = "discord-admin")]
+
 mod common;
 
 use legba::core::audit::{AuditAction, AuditLog, AuditLogQuery, AuditLogRepository, AuditStatus};

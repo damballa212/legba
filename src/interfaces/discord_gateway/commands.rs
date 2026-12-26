@@ -6,9 +6,6 @@ use crate::core::{
 };
 use sqlx::PgPool;
 
-const DEFAULT_LANG_A: &str = "es";
-const DEFAULT_LANG_B: &str = "ja";
-
 /// Entry point called by the message handler for any message starting with `!quip`.
 /// `rest` is the text after the `!quip` token (already trimmed).
 pub async fn dispatch(
@@ -17,6 +14,7 @@ pub async fn dispatch(
     guild_id: &str,
     channel_id: &str,
     rest: &str,
+    defaults: (&str, &str),
 ) -> String {
     let locale = Locale::from_command(rest);
     let (command, args) = match locale.parse(rest, is_admin) {
@@ -33,7 +31,7 @@ pub async fn dispatch(
     };
     match command {
         Subcommand::Activate => {
-            let (a, b, extras) = match languages(locale, &args) {
+            let (a, b, extras) = match languages(locale, &args, defaults) {
                 Ok(languages) => languages,
                 Err(reply) => return reply,
             };
@@ -57,7 +55,10 @@ pub async fn dispatch(
                 enabled(locale, channel_id, &c.lang_a, &c.lang_b, &c.extra_langs)
             }
             Ok(_) => disabled(locale),
-            Err(_) => locale.read_error(),
+            Err(_) => {
+                tracing::warn!("discord command channel lookup failed");
+                locale.read_error()
+            }
         },
     }
 }
@@ -84,9 +85,13 @@ fn current_channel_args<'a>(
     Some(rest)
 }
 
-fn languages(locale: Locale, args: &[&str]) -> Result<(String, String, Vec<String>), String> {
+fn languages(
+    locale: Locale,
+    args: &[&str],
+    defaults: (&str, &str),
+) -> Result<(String, String, Vec<String>), String> {
     let (a, b, rest) = match args {
-        [] => (DEFAULT_LANG_A, DEFAULT_LANG_B, &[][..]),
+        [] => (defaults.0, defaults.1, &[][..]),
         [a, b, rest @ ..] => (*a, *b, rest),
         _ => return Err(locale.usage()),
     };
@@ -126,16 +131,18 @@ mod tests {
 
     #[test]
     fn activation_defaults_only_when_both_languages_are_omitted() {
+        let defaults = ("en", "fr");
         assert_eq!(
-            languages(Locale::English, &[]),
-            Ok(("es".into(), "ja".into(), vec![]))
+            languages(Locale::English, &[], defaults),
+            Ok(("en".into(), "fr".into(), vec![]))
         );
-        assert!(languages(Locale::Spanish, &["es"]).is_err());
+        assert!(languages(Locale::Spanish, &["es"], defaults).is_err());
+        let explicit = ["es", "ja", "Russian", "ru", "Spanish"];
         assert_eq!(
-            languages(Locale::English, &["es", "ja", "Russian", "ru", "Spanish"]),
+            languages(Locale::English, &explicit, defaults),
             Ok(("es".into(), "ja".into(), vec!["ru".into()]))
         );
-        assert!(languages(Locale::English, &["es", "ja", "zz"]).is_err());
+        assert!(languages(Locale::English, &["es", "ja", "zz"], defaults).is_err());
     }
 
     #[test]

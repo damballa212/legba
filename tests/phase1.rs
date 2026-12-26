@@ -125,7 +125,14 @@ async fn protected_routes_reject_missing_api_token() {
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        response.status(),
+        if cfg!(feature = "discord-admin") {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::NOT_FOUND
+        }
+    );
 }
 
 #[tokio::test]
@@ -148,5 +155,12 @@ async fn discord_admin_rejects_api_token_without_owner_proof() {
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        response.status(),
+        if cfg!(feature = "discord-admin") {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::NOT_FOUND
+        }
+    );
 }

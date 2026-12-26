@@ -87,10 +87,14 @@ fn finding_to_action(
                 new_category_name: target.name.clone(),
             })
         }
-        ActionableFinding::EveryonePermissions(role, mask) if options.fix_dangerous_permissions => {
-            Some(remove_permissions(role, mask))
+        // Protected roles stay in the audit for manual review.
+        ActionableFinding::EveryonePermissions(role, mask) => {
+            debug!(role_id = %role.id, mask, "manual permission review required");
+            None
         }
-        ActionableFinding::Administrator(role) if options.fix_admin_roles => {
+        ActionableFinding::Administrator(role)
+            if options.fix_admin_roles && !role.managed && role.id != structure.guild_id =>
+        {
             Some(remove_permissions(role, permissions::ADMINISTRATOR))
         }
         _ => None,
@@ -114,10 +118,6 @@ pub struct GenerationOptions {
     pub min_severity: Severity,
     /// Whether to fix organization issues (channels without category, etc.)
     pub fix_organization: bool,
-    /// Whether to remove empty categories
-    pub remove_empty_categories: bool,
-    /// Whether to fix dangerous permissions
-    pub fix_dangerous_permissions: bool,
     /// Whether to fix roles with Administrator permission
     pub fix_admin_roles: bool,
     /// Maximum number of actions to generate
@@ -129,8 +129,6 @@ impl Default for GenerationOptions {
         Self {
             min_severity: Severity::Low,
             fix_organization: true,
-            remove_empty_categories: false,
-            fix_dangerous_permissions: false,
             fix_admin_roles: false,
             max_actions: Some(50),
         }
@@ -143,8 +141,6 @@ impl GenerationOptions {
         Self {
             min_severity: Severity::Medium,
             fix_organization: true,
-            remove_empty_categories: false,
-            fix_dangerous_permissions: false,
             fix_admin_roles: false,
             max_actions: Some(20),
         }
@@ -155,8 +151,6 @@ impl GenerationOptions {
         Self {
             min_severity: Severity::Info,
             fix_organization: true,
-            remove_empty_categories: true,
-            fix_dangerous_permissions: true,
             fix_admin_roles: true,
             max_actions: Some(100),
         }
@@ -167,8 +161,6 @@ impl GenerationOptions {
         Self {
             min_severity: Severity::High,
             fix_organization: false,
-            remove_empty_categories: false,
-            fix_dangerous_permissions: true,
             fix_admin_roles: true,
             max_actions: Some(30),
         }
@@ -227,51 +219,87 @@ mod safety_tests {
         assert_eq!(plan.status, PlanStatus::Draft);
     }
 
-    #[test]
-    fn everyone_changes_are_combined_and_independent_of_display_text() {
-        let safe = 1 << 10;
-        let original = safe | permissions::MANAGE_CHANNELS | permissions::ADMINISTRATOR;
-        let structure = GuildStructure {
+    fn snapshot() -> GuildStructure {
+        let role = |id: &str, position, managed| Role {
+            id: id.into(),
+            name: format!("Role {id}"),
+            permissions: (1024 | permissions::ADMINISTRATOR).to_string(),
+            position,
+            color: 0,
+            managed,
+            hoist: false,
+            mentionable: false,
+        };
+        GuildStructure {
             guild_id: "123".into(),
             guild_name: "Test".into(),
             bot_id: "456".into(),
             owner_id: "789".into(),
             categories: vec![],
             channels: vec![],
-            roles: vec![Role {
-                id: "123".into(),
-                name: "@everyone".into(),
-                permissions: original.to_string(),
-                position: 0,
-                color: 0,
-                managed: false,
-                hoist: false,
-                mentionable: false,
-            }],
-        };
+            roles: vec![
+                role("123", 0, false),
+                role("4", 1, true),
+                role("5", 3, true),
+            ],
+        }
+    }
+
+    #[test]
+    fn protected_findings_remain_manual_and_cannot_advance() {
+        let structure = snapshot();
+        let report = audit_guild_structure(&structure);
+        for id in ["123", "4"] {
+            assert!(
+                report.findings.iter().any(|f| {
+                    f.resource_id.as_deref() == Some(id) && f.severity == Severity::High
+                })
+            );
+        }
+        assert!(report.findings.iter().any(|f| {
+            f.resource_id.as_deref() == Some("123") && f.severity == Severity::Critical
+        }));
+        for options in [
+            GenerationOptions::aggressive(),
+            GenerationOptions::critical_only(),
+        ] {
+            let mut plan = generate_plan_from_audit("123", &report, options, Some(&structure));
+            assert!(plan.actions.is_empty());
+            assert!(!validate_plan(&plan).valid);
+            prepare_plan_for_confirmation(&mut plan);
+            assert_eq!(plan.status, PlanStatus::Draft);
+        }
+    }
+
+    #[test]
+    fn manual_findings_do_not_consume_the_action_limit() {
+        let mut structure = snapshot();
+        let mut editable = structure.roles[1].clone();
+        editable.id = "6".into();
+        editable.name = "Staff".into();
+        editable.managed = false;
+        structure.roles.push(editable);
         let mut report = audit_guild_structure(&structure);
         for finding in &mut report.findings {
             finding.title.clear();
             finding.description.clear();
         }
         let generate = |guild: &str| {
-            generate_plan_from_audit(
-                guild,
-                &report,
-                GenerationOptions::aggressive(),
-                Some(&structure),
-            )
+            let mut options = GenerationOptions::aggressive();
+            options.max_actions = Some(1);
+            generate_plan_from_audit(guild, &report, options, Some(&structure))
         };
         assert!(generate("999").actions.is_empty());
         let plan = generate("123");
+        assert!(validate_plan(&plan).valid);
         assert_eq!(plan.actions.len(), 1);
         assert_eq!(
             plan.actions[0].action,
             ActionKind::ModifyRolePermissions {
-                role_id: "123".into(),
-                role_name: "@everyone".into(),
-                old_permissions: original,
-                new_permissions: safe,
+                role_id: "6".into(),
+                role_name: "Staff".into(),
+                old_permissions: 1024 | permissions::ADMINISTRATOR,
+                new_permissions: 1024,
             }
         );
     }
@@ -286,8 +314,6 @@ mod tests {
         let opts = GenerationOptions::default();
         assert_eq!(opts.min_severity, Severity::Low);
         assert!(opts.fix_organization);
-        assert!(!opts.remove_empty_categories);
-        assert!(!opts.fix_dangerous_permissions);
     }
 
     #[test]
@@ -295,8 +321,6 @@ mod tests {
         let opts = GenerationOptions::conservative();
         assert_eq!(opts.min_severity, Severity::Medium);
         assert!(opts.fix_organization);
-        assert!(!opts.remove_empty_categories);
-        assert!(!opts.fix_dangerous_permissions);
         assert!(!opts.fix_admin_roles);
     }
 
@@ -305,8 +329,6 @@ mod tests {
         let opts = GenerationOptions::aggressive();
         assert_eq!(opts.min_severity, Severity::Info);
         assert!(opts.fix_organization);
-        assert!(opts.remove_empty_categories);
-        assert!(opts.fix_dangerous_permissions);
         assert!(opts.fix_admin_roles);
     }
 
@@ -315,7 +337,6 @@ mod tests {
         let opts = GenerationOptions::critical_only();
         assert_eq!(opts.min_severity, Severity::High);
         assert!(!opts.fix_organization);
-        assert!(opts.fix_dangerous_permissions);
         assert!(opts.fix_admin_roles);
     }
 
@@ -325,13 +346,5 @@ mod tests {
         assert!(severity_level(&Severity::High) > severity_level(&Severity::Medium));
         assert!(severity_level(&Severity::Medium) > severity_level(&Severity::Low));
         assert!(severity_level(&Severity::Low) > severity_level(&Severity::Info));
-    }
-
-    #[test]
-    fn generate_example_plan_creates_valid_plan() {
-        let plan = generate_example_plan("guild123");
-        assert_eq!(plan.guild_id, "guild123");
-        assert_eq!(plan.actions.len(), 3);
-        assert!(plan.description.is_some());
     }
 }

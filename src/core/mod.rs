@@ -1,6 +1,9 @@
+#[cfg(feature = "discord-admin")]
 pub mod agent;
+#[cfg(feature = "discord-admin")]
 pub mod ai;
 pub mod audio;
+#[cfg(feature = "discord-admin")]
 pub mod audit;
 pub mod auth;
 pub mod chat;
@@ -13,9 +16,11 @@ pub mod discord;
 pub mod errors;
 pub mod languages;
 pub mod logging;
+#[cfg(feature = "discord-admin")]
 pub mod plans;
 pub mod preferences;
 pub mod profile;
+#[cfg(feature = "discord-admin")]
 pub mod safety;
 pub mod search;
 pub mod telegram;

@@ -66,7 +66,9 @@ pub fn prepare_plan_for_confirmation_with_structure(
 }
 
 fn apply_dry_run_result(plan: &mut Plan, result: &DryRunResult) {
-    if !validate_plan(plan).valid {
+    if !matches!(plan.status, PlanStatus::Draft | PlanStatus::Validated)
+        || !validate_plan(plan).valid
+    {
         return;
     }
     plan.status = PlanStatus::DryRun;

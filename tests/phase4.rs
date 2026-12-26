@@ -1,3 +1,5 @@
+#![cfg(feature = "discord-admin")]
+
 // Fase 4: Apply Confirmed Plan
 // Tests for plan execution and rollback functionality
 

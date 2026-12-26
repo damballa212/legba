@@ -411,11 +411,7 @@ async fn request(
             response.status().as_u16()
         )));
     }
-    let bytes = crate::core::audio::read_bounded(response, 512 * 1024)
-        .await
-        .map_err(|_| AppError::Discord("Invalid provider response".into()))?;
-    let raw: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| AppError::Discord("Invalid provider response".to_owned()))?;
+    let raw: Value = crate::core::transport::provider_json(response).await?;
     let content = if native {
         &raw["candidates"][0]["content"]["parts"][0]["text"]
     } else {

@@ -4,5 +4,5 @@ pub mod state;
 pub use router::build_router;
 pub use state::AppState;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "discord-admin"))]
 mod admin_test;

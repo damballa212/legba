@@ -16,7 +16,7 @@ pub async fn apply(
     plan: &Plan,
     discord: &DiscordClient,
 ) -> AppResult<ExecutionResult> {
-    if plan.actions.is_empty() || plan.status != PlanStatus::Confirmed {
+    if !super::validate_plan(plan).valid || plan.status != PlanStatus::Confirmed {
         return Err(AppError::PlanNotConfirmed(plan.id));
     }
     transition(pool, plan, PlanStatus::Applying).await?;
@@ -74,16 +74,25 @@ pub async fn rollback(
     plan: &Plan,
     discord: &DiscordClient,
 ) -> AppResult<RollbackExecutionResult> {
+    if plan.status != PlanStatus::Applied || !super::validate_plan(plan).valid {
+        return Err(AppError::Validation("Invalid rollback plan".into()));
+    }
     let steps = load_execution_steps(pool, plan.id).await?;
     if steps.is_empty()
         || steps.len() != plan.actions.len()
-        || !steps.iter().zip(&plan.actions).all(|(s, a)| {
-            s.status == ExecutionStepStatus::Applied
-                && s.action_id == a.id
-                && s.rollback_action.as_ref().is_some_and(|r| {
-                    r.action_id == a.id && Some(&r.resource_id) == s.resource_id.as_ref()
-                })
-        })
+        || !steps
+            .iter()
+            .zip(&plan.actions)
+            .enumerate()
+            .all(|(i, (s, a))| {
+                s.status == ExecutionStepStatus::Applied
+                    && s.position == i as i32
+                    && s.action_id == a.id
+                    && serde_json::to_value(&a.action).as_ref().ok() == Some(&s.action_payload)
+                    && s.rollback_action.as_ref().is_some_and(|r| {
+                        r.matches_action(a) && Some(&r.resource_id) == s.resource_id.as_ref()
+                    })
+            })
     {
         return Err(AppError::Validation("Incomplete rollback history".into()));
     }

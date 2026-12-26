@@ -33,7 +33,7 @@ async fn send(app: &Router, route: &str, body: Value) -> (u16, Value) {
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-async fn mock_app() -> (Router, MockServer, sqlx::PgPool) {
+async fn mock_app(expected_writes: u64) -> (Router, MockServer, sqlx::PgPool) {
     let server = MockServer::start().await;
     let pool = common::test_pool().await;
     let mut state = AppState::for_tests();
@@ -73,7 +73,7 @@ async fn mock_app() -> (Router, MockServer, sqlx::PgPool) {
         .and(path("/channels/2"))
         .and(body_json(json!({"name":"after"})))
         .respond_with(ResponseTemplate::new(200))
-        .expect(1)
+        .expect(expected_writes)
         .mount(&server)
         .await;
     (build_router(state), server, pool)
@@ -103,7 +103,7 @@ async fn prepare(app: &Router, partial: bool) -> Uuid {
 
 #[tokio::test]
 async fn concurrent_apply_has_one_winner_one_audit_and_persistent_undo() {
-    let (app, server, pool) = mock_app().await;
+    let (app, server, pool) = mock_app(1).await;
     Mock::given(method("PATCH"))
         .and(path("/channels/2"))
         .and(body_json(json!({"name":"before"})))
@@ -135,7 +135,7 @@ async fn concurrent_apply_has_one_winner_one_audit_and_persistent_undo() {
 
 #[tokio::test]
 async fn partial_failure_keeps_the_first_step_and_blocks_replay() {
-    let (app, server, pool) = mock_app().await;
+    let (app, server, pool) = mock_app(1).await;
     Mock::given(method("POST"))
         .and(path("/guilds/1/channels"))
         .respond_with(ResponseTemplate::new(503))
@@ -156,4 +156,38 @@ async fn partial_failure_keeps_the_first_step_and_blocks_replay() {
     assert_eq!(steps.len(), 2);
     assert!(steps[0].rollback_action.is_some());
     assert_eq!(steps[1].status, plans::ExecutionStepStatus::Uncertain);
+}
+
+#[tokio::test]
+async fn empty_and_manual_only_plans_are_not_saved() {
+    let (app, _server, pool) = mock_app(0).await;
+    for (path, request) in [
+        ("", json!({"actions":[]})),
+        ("/generate", json!({"mode":"aggressive"})),
+    ] {
+        let (status, body) = send(&app, path, request).await;
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(body["validation"]["valid"], false);
+        assert_eq!(body["plan"]["actions"], json!([]));
+        if path == "/generate" {
+            assert!(body["audit_summary"]["critical"].as_u64().unwrap() > 0);
+        }
+        let id = serde_json::from_value(body["plan"]["id"].clone()).unwrap();
+        assert!(matches!(
+            plans::load_plan(&pool, id).await,
+            Err(crate::core::errors::AppError::PlanNotFound(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn unauthorized_last_action_rejects_the_entire_draft() {
+    let (app, _server, _pool) = mock_app(0).await;
+    let actions = json!([
+        {"kind":"rename_channel","channel_id":"2","old_name":"before","new_name":"after"},
+        {"kind":"modify_role_permissions","role_id":"1","role_name":"@everyone",
+         "old_permissions":1040,"new_permissions":1024}
+    ]);
+    let (status, body) = send(&app, "", json!({"actions": actions})).await;
+    assert_eq!(status, 401, "{body}");
 }

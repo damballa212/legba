@@ -1,3 +1,5 @@
+#![cfg(feature = "discord-admin")]
+
 use legba::core::agent::{AgentIntent, AgentTool, ParsedAgentDecision, parse_agent_decision};
 use legba::core::plans::{
     ActionKind, Plan, PlanStatus, PlannedAction, prepare_plan_for_confirmation,

@@ -1,6 +1,6 @@
 use legba::core::telegram::{
     InboundTelegramContent, TelegramSendMessageRequest, TelegramUpdate, extract_inbound_message,
-    format_compact_translation, is_chat_allowed, parse_allowed_chat_ids, verify_webhook_secret,
+    format_compact_translation, is_chat_allowed, verify_webhook_secret,
 };
 
 #[test]
@@ -151,13 +151,21 @@ fn webhook_secret_requires_exact_match() {
 
 #[test]
 fn allowed_chat_ids_parse_and_match_optional_allowlist() {
-    let allowlist = parse_allowed_chat_ids(" -1000000000001,42 ").expect("valid allowlist");
+    let parse = |ids: &str| {
+        legba::core::config::AppConfig::from_pairs([
+            ("DATABASE_URL", "unused"),
+            ("TELEGRAM_ALLOWED_CHAT_IDS", ids),
+        ])
+        .map(|config| config.telegram_allowed_chat_ids)
+    };
+    assert!(parse("42,invalid").is_err());
+    let allowlist = parse(" -1000000000001,42 ").expect("valid allowlist");
 
     assert!(is_chat_allowed(-1000000000001, &allowlist, false));
     assert!(is_chat_allowed(42, &allowlist, false));
     assert!(!is_chat_allowed(99, &allowlist, false));
 
-    let empty = parse_allowed_chat_ids("").expect("empty allowlist is valid");
+    let empty = parse("").expect("empty allowlist is valid");
     assert!(!is_chat_allowed(99, &empty, false));
     assert!(is_chat_allowed(99, &empty, true));
 }
@@ -169,6 +177,7 @@ fn send_message_payload_replies_silently_to_original_message() {
     let value = serde_json::to_value(payload).expect("payload serializes");
 
     assert_eq!(value["chat_id"], -1000000000001i64);
+    assert!(value.get("message_thread_id").is_none());
     assert_eq!(value["text"], "🇷🇺 сыграем завтра?");
     assert_eq!(value["disable_notification"], true);
     assert_eq!(value["reply_parameters"]["message_id"], 77);
@@ -206,4 +215,40 @@ fn telegram_skips_lookalikes_for_assistant_triggers() {
             InboundTelegramContent::Text(text.into())
         );
     }
+}
+
+#[test]
+fn only_explicit_topics_scope_voice_captions() {
+    let mut message = serde_json::json!({
+        "message_id": 77, "message_thread_id": 9,
+        "from": {"id": 7, "is_bot": false, "first_name": "Demo"},
+        "chat": {"id": -42, "type": "supergroup"},
+        "voice": {"file_id": "note"},
+        "caption": "!quip help @QuipBot"
+    });
+    let extract = |message: &serde_json::Value| {
+        let update = serde_json::from_value(serde_json::json!({
+            "update_id": 1, "message": message
+        }))
+        .unwrap();
+        extract_inbound_message(&update, Some("QuipBot"))
+    };
+    assert_eq!(extract(&message).unwrap().message_thread_id, None);
+    message["is_topic_message"] = false.into();
+    assert_eq!(extract(&message).unwrap().context_id(), "telegram:-42");
+    message["is_topic_message"] = true.into();
+    let topic = extract(&message).unwrap();
+    assert_eq!(topic.message_thread_id, Some(9));
+    assert_eq!(
+        topic.content,
+        InboundTelegramContent::Voice {
+            file_id: "note".into(),
+            mime_type: None,
+            caption: Some("!quip help @QuipBot".into()),
+        }
+    );
+    message["message_thread_id"] = 10.into();
+    assert_ne!(topic.context_id(), extract(&message).unwrap().context_id());
+    message["message_thread_id"] = serde_json::Value::Null;
+    assert!(extract(&message).is_none());
 }

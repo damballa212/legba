@@ -91,13 +91,63 @@ pub enum RollbackType {
     DeleteChannelPermissions,
 }
 
+impl RollbackAction {
+    pub(super) fn matches_action(&self, planned: &PlannedAction) -> bool {
+        use ActionKind::*;
+        use RollbackType::*;
+
+        if self.action_id != planned.id {
+            return false;
+        }
+        let id = &self.resource_id;
+        match (&planned.action, &self.rollback_type) {
+            (
+                CreateCategory { .. } | CreateTextChannel { .. } | CreateVoiceChannel { .. },
+                DeleteChannel,
+            )
+            | (CreateRole { .. }, DeleteRole) => check_id(id).is_ok(),
+            (RenameChannel { channel_id, .. }, RestoreName { .. })
+            | (UpdateTopic { channel_id, .. }, RestoreTopic { .. }) => id == channel_id,
+            (
+                MoveChannel {
+                    channel_id,
+                    old_category_id,
+                    ..
+                },
+                RestoreCategory {
+                    original_category_id,
+                },
+            ) => id == channel_id && original_category_id == old_category_id,
+            (
+                ModifyRolePermissions {
+                    role_id,
+                    old_permissions,
+                    ..
+                },
+                RestorePermissions {
+                    original_permissions,
+                },
+            ) => id == role_id && original_permissions == old_permissions,
+            (
+                SetChannelPermissions {
+                    channel_id,
+                    overwrite_id,
+                    ..
+                },
+                DeleteChannelPermissions,
+            ) => id == &format!("{channel_id}/{overwrite_id}"),
+            _ => false,
+        }
+    }
+}
+
 /// Execute a confirmed plan
 #[instrument(skip_all, name = "plans.execute")]
 pub async fn execute_plan(plan: &Plan, discord: &DiscordClient) -> AppResult<ExecutionResult> {
     info!(actions = plan.actions.len(), "executing plan");
 
     // Verify plan is confirmed
-    if plan.status != PlanStatus::Confirmed {
+    if plan.status != PlanStatus::Confirmed || !super::validate_plan(plan).valid {
         return Err(AppError::PlanNotConfirmed(plan.id));
     }
 
@@ -197,7 +247,7 @@ async fn role(discord: &DiscordClient, guild: &str, id: &str) -> AppResult<Role>
         .get_roles(guild)
         .await?
         .into_iter()
-        .find(|r| r.id == id)
+        .find(|r| r.id == id && id != guild && !r.managed)
         .ok_or_else(invalid_state)
 }
 
@@ -308,12 +358,16 @@ async fn execute_action(
         }
         ActionKind::MoveChannel {
             channel_id,
+            old_category_id,
             new_category_id,
             ..
         } => {
             let channels = discord.plan_channels(guild_id).await?;
             category(&channels, new_category_id)?;
             let original_category_id = channel(&channels, channel_id)?.parent_id.clone();
+            if &original_category_id != old_category_id {
+                return Err(invalid_state());
+            }
             if let Some(id) = &original_category_id {
                 category(&channels, id)?;
             }
@@ -357,10 +411,14 @@ async fn execute_action(
         }
         ActionKind::ModifyRolePermissions {
             role_id,
+            old_permissions,
             new_permissions,
             ..
         } => {
             let original_permissions = bits(&role(discord, guild_id, role_id).await?.permissions)?;
+            if original_permissions != *old_permissions || new_permissions & !old_permissions != 0 {
+                return Err(invalid_state());
+            }
             discord
                 .modify_role_permissions(guild_id, role_id, *new_permissions)
                 .await?;
@@ -388,6 +446,9 @@ async fn execute_action(
             )
             .await?
             .unwrap_or(RollbackType::DeleteChannelPermissions);
+            if *overwrite_type == 0 && undo != RollbackType::DeleteChannelPermissions {
+                return Err(invalid_state());
+            }
             discord
                 .set_channel_permissions(channel_id, overwrite_id, *overwrite_type, *allow, *deny)
                 .await?;
@@ -475,6 +536,9 @@ pub async fn rollback_plan(
 ) -> AppResult<RollbackExecutionResult> {
     info!(actions = rollback_data.actions.len(), "rolling back plan");
 
+    if rollback_data.actions.is_empty() {
+        return Err(AppError::Validation("Empty rollback history".into()));
+    }
     let mut action_results = Vec::new();
     let mut actions_rolled_back = 0;
     let mut actions_failed = 0;
@@ -583,7 +647,7 @@ mod tests {
             ActionKind::MoveChannel {
                 channel_id: "2".into(),
                 channel_name: "after".into(),
-                old_category_id: Some("9".into()),
+                old_category_id: None,
                 new_category_id: "3".into(),
                 new_category_name: "parent".into(),
             },
@@ -783,6 +847,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_role_permissions_block_the_write() {
+        let server = MockServer::start().await;
+        let client = DiscordClient::mock(server.uri());
+        let plan = confirmed(vec![ActionKind::ModifyRolePermissions {
+            role_id: "5".into(),
+            role_name: "staff".into(),
+            old_permissions: 20,
+            new_permissions: 4,
+        }]);
+        read(
+            &server,
+            ROLES,
+            json!([{"id":"5","name":"staff","permissions":"28","position":1,
+                "color":0,"hoist":false,"managed":false,"mentionable":false}]),
+            1,
+        )
+        .await;
+        let result = execute_plan(&plan, &client).await.unwrap();
+        assert!(!result.success);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn restores_live_role_bits_and_removes_created_resources() {
         let server = MockServer::start().await;
         let client = DiscordClient::mock(server.uri());
@@ -790,7 +877,7 @@ mod tests {
             ActionKind::ModifyRolePermissions {
                 role_id: "5".into(),
                 role_name: "staff".into(),
-                old_permissions: 0,
+                old_permissions: 20,
                 new_permissions: 4,
             },
             ActionKind::CreateRole {
@@ -805,7 +892,7 @@ mod tests {
                 position: None,
             },
         ]);
-        let mut staff = json!({"id":"5","name":"staff","permissions":"16","position":1,"color":0,"hoist":false,"managed":false,"mentionable":false});
+        let mut staff = json!({"id":"5","name":"staff","permissions":"20","position":1,"color":0,"hoist":false,"managed":false,"mentionable":false});
         read(&server, ROLES, json!([staff]), 2).await;
         read(&server, CHANNELS, json!([]), 1).await;
         write(
@@ -851,7 +938,7 @@ mod tests {
             &server,
             "PATCH",
             "/guilds/1/roles/5",
-            json!({"permissions":"16"}),
+            json!({"permissions":"20"}),
             200,
         )
         .await;

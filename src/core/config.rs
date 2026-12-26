@@ -14,6 +14,8 @@ pub struct AppConfig {
     pub database_url: SecretString,
     pub discord_bot_token: Option<SecretString>,
     pub discord_gateway_enabled: bool,
+    pub discord_default_lang_a: String,
+    pub discord_default_lang_b: String,
     pub discord_admin_enabled: bool,
     pub api_admin_token: Option<SecretString>,
     pub rust_log: String,
@@ -26,14 +28,15 @@ pub struct AppConfig {
     pub translation_api_key: Option<SecretString>,
     /// Optional dedicated provider for audio transcription (e.g. Groq's
     /// Whisper-compatible endpoint), independent from the text translation
-    /// provider. Falls back to translation_api_key/translation_base_url when
-    /// unset, so existing deployments keep working without change.
+    /// provider. Only an explicit base URL enables transcription.
     pub whisper_api_key: Option<SecretString>,
     pub whisper_base_url: Option<String>,
     pub whisper_model: String,
     pub tts_api_key: Option<SecretString>,
     pub tts_base_url: Option<String>,
     pub tts_model: String,
+    tts_voice: Option<String>,
+    tts_voices: HashMap<String, String>,
     pub translation_model: String,
     pub translation_base_url: String,
     pub translation_fallback_model: Option<String>,
@@ -57,12 +60,71 @@ pub struct AppConfig {
 impl AppConfig {
     pub fn from_env() -> AppResult<Self> {
         let config = Self::from_pairs(env::vars())?;
-        if config.ai_enabled && config.translation_key().is_none() {
+        config.validate_providers()?;
+        Ok(config)
+    }
+
+    /// Validate only enabled services, before opening a database or network connection.
+    pub fn validate_providers(&self) -> AppResult<()> {
+        if !self.ai_enabled {
+            return Ok(());
+        }
+        if self.translation_key().is_none() {
             return Err(AppError::Config(
                 "AI_ENABLED requires a valid translation URL and a matching TRANSLATION_API_KEY or OPENAI_API_KEY".to_owned(),
             ));
         }
-        Ok(config)
+        for (name, model, url, explicit) in [
+            (
+                "TRANSLATION_FALLBACK",
+                &self.translation_fallback_model,
+                &self.translation_fallback_base_url,
+                &self.translation_fallback_api_key,
+            ),
+            (
+                "TRANSLATION_FALLBACK2",
+                &self.translation_fallback2_model,
+                &self.translation_fallback2_base_url,
+                &self.translation_fallback2_api_key,
+            ),
+        ] {
+            if model.is_some() && self.fallback_key(url, explicit.as_ref()).is_none() {
+                return Err(AppError::Config(format!(
+                    "{name}_MODEL requires a valid {name}_BASE_URL and matching credentials"
+                )));
+            }
+        }
+        if self.whisper_base_url.is_some() && self.whisper_credentials().is_none() {
+            return Err(AppError::Config(
+                "WHISPER_BASE_URL requires a valid URL and matching credentials".into(),
+            ));
+        }
+        if self.tts_base_url.is_some() && self.tts_credentials().is_none() {
+            return Err(AppError::Config(
+                "TTS_BASE_URL requires a valid URL and matching credentials".into(),
+            ));
+        }
+        if self.discord_admin_enabled
+            && self.openai_api_key.is_some()
+            && provider_url(&self.ai_base_url).is_none()
+        {
+            return Err(AppError::Config(
+                "Invalid AI_BASE_URL for administration".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn tts_voice_for(&self, lang: &str) -> &str {
+        self.tts_voices
+            .get(lang)
+            .map(String::as_str)
+            .or(self.tts_voice.as_deref())
+            .unwrap_or(match lang {
+                "ja" => "nova",
+                "ru" | "ky" => "onyx",
+                _ => "alloy",
+            })
     }
 
     pub fn from_pairs<I, K, V>(pairs: I) -> AppResult<Self>
@@ -89,7 +151,7 @@ impl AppConfig {
             Some(v) if v.trim().eq_ignore_ascii_case("false") => Ok(false),
             _ => Err(AppError::Config(format!("{name} must be true or false"))),
         };
-        let host = values.get("APP_HOST").map_or("0.0.0.0", |v| v.trim());
+        let host = values.get("APP_HOST").map_or("127.0.0.1", |v| v.trim());
         let app_host = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
             Some(ipv6) => ipv6.parse().map(IpAddr::V6),
             None => host.parse::<IpAddr>(),
@@ -116,6 +178,11 @@ impl AppConfig {
         if discord_gateway_enabled && discord_bot_token.is_none() {
             return Err(AppError::Config(
                 "DISCORD_GATEWAY_ENABLED requires DISCORD_BOT_TOKEN".to_owned(),
+            ));
+        }
+        if discord_admin_enabled && !cfg!(feature = "discord-admin") {
+            return Err(AppError::Config(
+                "DISCORD_ADMIN_ENABLED requires a build with --features discord-admin".into(),
             ));
         }
         if discord_admin_enabled && (discord_bot_token.is_none() || api_admin_token.is_none()) {
@@ -155,12 +222,41 @@ impl AppConfig {
                 "Set TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET together".to_owned(),
             ));
         }
-        let (telegram_default_lang_a, telegram_default_lang_b, _) =
+        let defaults = |platform: &str, second: &str| {
+            let a = format!("{platform}_DEFAULT_LANG_A");
+            let b = format!("{platform}_DEFAULT_LANG_B");
             crate::core::translation::service::validate_langs(
-                setting("TELEGRAM_DEFAULT_LANG_A").as_deref().unwrap_or("es"),
-                setting("TELEGRAM_DEFAULT_LANG_B").as_deref().unwrap_or("ru"),
+                setting(&a).as_deref().unwrap_or("es"),
+                setting(&b).as_deref().unwrap_or(second),
                 &[],
-            ).map_err(|_| AppError::Config("TELEGRAM_DEFAULT_LANG_A and TELEGRAM_DEFAULT_LANG_B must be distinct supported languages".into()))?;
+            )
+            .map(|(a, b, _)| (a, b))
+            .map_err(|_| {
+                AppError::Config(format!("{a} and {b} must be distinct supported languages"))
+            })
+        };
+        let (discord_default_lang_a, discord_default_lang_b) = defaults("DISCORD", "ja")?;
+        let (telegram_default_lang_a, telegram_default_lang_b) = defaults("TELEGRAM", "ru")?;
+        let mut tts_voices = HashMap::new();
+        if let Some(raw) = setting("TTS_VOICES") {
+            let invalid = || {
+                AppError::Config(
+                    "TTS_VOICES requires unique language=voice pairs separated by commas".into(),
+                )
+            };
+            for item in raw.split(',') {
+                let (code, voice) = item.split_once('=').ok_or_else(invalid)?;
+                let code =
+                    crate::core::translation::normalize_supported_lang(code).ok_or_else(invalid)?;
+                let voice = voice.trim();
+                if voice.is_empty()
+                    || voice.contains('=')
+                    || tts_voices.insert(code, voice.into()).is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+        }
         let telegram_allow_all_chats = flag("TELEGRAM_ALLOW_ALL_CHATS", false)?;
         let telegram_allowed_chat_ids = values
             .get("TELEGRAM_ALLOWED_CHAT_IDS")
@@ -195,6 +291,10 @@ impl AppConfig {
             database_url,
             discord_bot_token,
             discord_gateway_enabled,
+            discord_default_lang_a,
+            discord_default_lang_b,
+            tts_voice: setting("TTS_VOICE"),
+            tts_voices,
             discord_admin_enabled,
             api_admin_token,
             rust_log,

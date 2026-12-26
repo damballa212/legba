@@ -78,6 +78,7 @@ pub fn extract_inbound_message(
     } else {
         let voice = message.voice.as_ref()?;
         InboundTelegramContent::Voice {
+            caption: message.caption.clone().filter(|s| !s.trim().is_empty()),
             file_id: voice.file_id.clone(),
             mime_type: voice.mime_type.clone(),
         }
@@ -86,6 +87,11 @@ pub fn extract_inbound_message(
     Some(InboundTelegramMessage {
         chat_id: message.chat.id,
         message_id: message.message_id,
+        message_thread_id: if message.is_topic_message == Some(true) {
+            Some(message.message_thread_id.filter(|id| *id > 0)?)
+        } else {
+            None
+        },
         message_date: message.date,
         user_id: user.id,
         display_name,
@@ -125,24 +131,33 @@ pub fn verify_webhook_secret(header_value: Option<&str>, expected_secret: &str) 
     }
 }
 
-pub fn parse_allowed_chat_ids(raw: &str) -> AppResult<Vec<i64>> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            part.parse::<i64>().map_err(|_| {
-                AppError::Config(format!(
-                    "TELEGRAM_ALLOWED_CHAT_IDS contains invalid chat id: {part}"
-                ))
-            })
-        })
-        .collect()
-}
-
 pub fn is_chat_allowed(chat_id: i64, allowed_chat_ids: &[i64], allow_all: bool) -> bool {
     allow_all || allowed_chat_ids.contains(&chat_id)
 }
 
 pub fn telegram_context_id(chat_id: i64) -> String {
     format!("telegram:{chat_id}")
+}
+
+impl InboundTelegramMessage {
+    pub fn context_id(&self) -> String {
+        let chat = telegram_context_id(self.chat_id);
+        match self.message_thread_id {
+            Some(id) => format!("{chat}:topic:{id}"),
+            None => chat,
+        }
+    }
+}
+
+pub(crate) fn context_belongs_to_chat(channel: &str, chat_id: i64) -> bool {
+    let chat = telegram_context_id(chat_id);
+    channel == chat
+        || channel
+            .strip_prefix(&chat)
+            .and_then(|suffix| suffix.strip_prefix(":topic:"))
+            .is_some_and(|topic| {
+                topic
+                    .parse::<i64>()
+                    .is_ok_and(|id| id > 0 && id.to_string() == topic)
+            })
 }

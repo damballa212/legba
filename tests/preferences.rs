@@ -171,3 +171,46 @@ async fn mention_read_requires_the_correct_community_and_both_switches() {
         "en"
     );
 }
+
+#[tokio::test]
+async fn telegram_topics_share_the_pair_but_require_separate_opt_ins_and_speaker_hints() {
+    use legba::core::{preferences::mention_languages, telegram::chat_config};
+    let db = common::test_pool().await;
+    let chat = -((Uuid::new_v4().as_u128() % 1_000_000_000_000) as i64);
+    let root = format!("telegram:{chat}");
+    let topic = format!("{root}:topic:1");
+    let other = format!("{root}:topic:2");
+    chat_config::upsert(&db, chat, "es", "ja").await.unwrap();
+    for setting in ["assistant on", "mentions on", "search on", "language ja"] {
+        command(&db, &topic, "7", true, Some(7), setting)
+            .await
+            .unwrap();
+    }
+    let defaults = Some((chat, "es", "en"));
+    assert_eq!(
+        mention_languages(&db, &topic, None, defaults)
+            .await
+            .unwrap(),
+        Some(("es".into(), "ja".into(), true))
+    );
+    assert!(
+        mention_languages(&db, &topic, None, Some((chat - 1, "es", "en")))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for channel in [&root, &other] {
+        assert!(
+            mention_languages(&db, channel, None, defaults)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            command(&db, channel, "7", false, Some(7), "language")
+                .await
+                .unwrap()
+                .contains("No saved")
+        );
+    }
+}

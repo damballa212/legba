@@ -1,3 +1,5 @@
+#![cfg(feature = "discord-admin")]
+
 use legba::core::{
     discord::{
         Channel, ChannelType, Guild, GuildStructure, Role, has_permission, parse_permissions,

@@ -1,4 +1,6 @@
 mod commands;
+#[cfg(test)]
+mod regression;
 
 use axum::{
     Json,
@@ -28,23 +30,11 @@ use crate::{
     interfaces::http::AppErrorResponse,
 };
 
-const MAX_REPLY_UNITS: usize = 4096;
-
-fn reply(chat_id: i64, message_id: i64, mut text: String) -> TelegramSendMessageRequest {
-    let mut units = 0;
-    let mut cut = 0;
-    for (index, ch) in text.char_indices() {
-        units += ch.len_utf16();
-        if units > MAX_REPLY_UNITS {
-            text.truncate(cut);
-            text.push('…');
-            break;
-        }
-        if units < MAX_REPLY_UNITS {
-            cut = index + ch.len_utf8();
-        }
-    }
-    TelegramSendMessageRequest::translation_reply(chat_id, message_id, text)
+fn reply(inbound: &InboundTelegramMessage, text: String) -> TelegramSendMessageRequest {
+    let mut request =
+        TelegramSendMessageRequest::translation_reply(inbound.chat_id, inbound.message_id, text);
+    request.message_thread_id = inbound.message_thread_id;
+    request
 }
 
 async fn deliver(
@@ -54,9 +44,9 @@ async fn deliver(
     if !claim.begin_send().await? {
         return Err(AppError::Validation("Delivery claim expired".into()));
     }
-    let result = send.await;
-    claim.finish(result.is_ok()).await?;
-    result
+    send.await?;
+    // Optional speech must not delay the written acknowledgement.
+    claim.finish(true).await
 }
 
 async fn deliver_voice_reply(
@@ -120,11 +110,10 @@ pub async fn telegram_webhook(
         InboundTelegramContent::Voice { .. } => Kind::Voice,
         InboundTelegramContent::Mention(_) => Kind::Mention,
     };
-    let channel = telegram_context_id(inbound.chat_id);
     let job = state.clone();
     if !state.work.submit(
-        channel.clone(),
-        channel,
+        telegram_context_id(inbound.chat_id),
+        inbound.context_id(),
         format!("telegram:{}", inbound.user_id),
         kind,
         async move {
@@ -163,7 +152,7 @@ async fn process_inbound_message(
 
 async fn process_with_client(
     state: AppState,
-    inbound: InboundTelegramMessage,
+    mut inbound: InboundTelegramMessage,
     telegram: TelegramClient,
 ) -> Result<(), AppError> {
     let started_at = Instant::now();
@@ -171,7 +160,7 @@ async fn process_with_client(
         state.config.telegram_default_lang_a.as_str(),
         state.config.telegram_default_lang_b.as_str(),
     );
-    let context_id = telegram_context_id(inbound.chat_id);
+    let context_id = inbound.context_id();
 
     if let InboundTelegramContent::Text(text) = &inbound.content
         && let Some(rest) = crate::core::commands::command_body(text)
@@ -217,9 +206,7 @@ async fn process_with_client(
                 .await
             }
         };
-        let result = telegram
-            .send_message(reply(inbound.chat_id, inbound.message_id, command_reply))
-            .await;
+        let result = telegram.send_message(reply(&inbound, command_reply)).await;
         claim.finish(result.is_ok()).await?;
         result?;
         return Ok(());
@@ -245,10 +232,14 @@ async fn process_with_client(
         };
         langs
     } else {
-        if matches!(&inbound.content, InboundTelegramContent::Voice { .. })
+        // Normalize only after command and mention dispatch. Captions are data.
+        if let InboundTelegramContent::Voice { caption, .. } = &mut inbound.content
             && state.config.whisper_credentials().is_none()
         {
-            return Ok(());
+            let Some(text) = caption.take() else {
+                return Ok(());
+            };
+            inbound.content = InboundTelegramContent::Text(text);
         }
         match chat_config::get(pool, inbound.chat_id).await? {
             Some(c) if c.translation_enabled => (c.lang_a, c.lang_b, false),
@@ -275,15 +266,14 @@ async fn process_with_client(
         db_context_timeout: Some(TELEGRAM_DB_CONTEXT_TIMEOUT),
     };
     let processed: Result<(), AppError> = async {
-        match inbound.content {
+        match &inbound.content {
             InboundTelegramContent::Text(text) => {
-                let req = translate(text, TranslationSourceType::Text);
+                let req = translate(text.clone(), TranslationSourceType::Text);
                 let result = service::translate(&state.config, state.db.as_ref(), &req).await?;
                 deliver(
                     &claim,
                     telegram.send_message(reply(
-                        inbound.chat_id,
-                        inbound.message_id,
+                        &inbound,
                         format_compact_translation(&result.target_lang, &result.translated),
                     )),
                 )
@@ -295,39 +285,47 @@ async fn process_with_client(
                     "Telegram text message processed"
                 );
             }
-            InboundTelegramContent::Voice { file_id, mime_type } => {
-                let voice_started_at = Instant::now();
-                let audio = telegram.download_file_by_id(&file_id).await?;
-                info!(
-                    chat_id = inbound.chat_id,
-                    message_id = inbound.message_id,
-                    download_ms = voice_started_at.elapsed().as_millis(),
-                    bytes = audio.len(),
-                    "Telegram voice downloaded"
-                );
-                let (transcript, result) = voice::transcribe_and_translate(
-                    &state.config,
-                    state.db.as_ref(),
-                    AudioInput::Recording(audio),
-                    mime_type.as_deref().unwrap_or("audio/ogg"),
-                    translate,
-                )
-                .await?;
-                let text_reply = format!(
-                    "🎙️ {}\n{}",
-                    transcript,
-                    format_compact_translation(&result.target_lang, &result.translated)
-                );
+            InboundTelegramContent::Voice {
+                file_id,
+                mime_type,
+                caption,
+            } => {
+                let recording = async {
+                    let audio = telegram.download_file_by_id(file_id).await?;
+                    voice::transcribe_input(
+                        &state.config,
+                        AudioInput::Recording(audio),
+                        mime_type.as_deref().unwrap_or("audio/ogg"),
+                    )
+                    .await
+                }
+                .await;
+                let (text, source) = match (recording, caption) {
+                    (Ok((transcript, source)), Some(caption)) => {
+                        (format!("{caption}\n{transcript}"), source)
+                    }
+                    (Ok(pair), None) => pair,
+                    (Err(_), Some(caption)) => {
+                        warn!("Telegram audio unavailable, translating caption only");
+                        (caption.clone(), TranslationSourceType::Text)
+                    }
+                    (Err(error), None) => return Err(error),
+                };
+                let req = translate(text, source);
+                let result = service::translate(&state.config, Some(pool), &req).await?;
+                let mut text_reply =
+                    format_compact_translation(&result.target_lang, &result.translated);
+                if source == TranslationSourceType::Voice {
+                    text_reply.push_str(&format!("\n🎙️ {}", req.text));
+                }
                 deliver_voice_reply(
-                    deliver(
-                        &claim,
-                        telegram.send_message(reply(
-                            inbound.chat_id,
-                            inbound.message_id,
-                            text_reply,
-                        )),
-                    ),
+                    deliver(&claim, telegram.send_message(reply(&inbound, text_reply))),
                     async {
+                        if source != TranslationSourceType::Voice
+                            || state.config.tts_credentials().is_none()
+                        {
+                            return Ok(());
+                        }
                         let (ogg, _, duration) =
                             voice::translated_voice(&state.config, &result).await?;
                         let duration_secs = duration.ceil().max(1.0) as i64;
@@ -335,6 +333,7 @@ async fn process_with_client(
                             .send_voice_reply(
                                 inbound.chat_id,
                                 inbound.message_id,
+                                inbound.message_thread_id,
                                 ogg,
                                 duration_secs,
                             )
@@ -351,14 +350,10 @@ async fn process_with_client(
             }
             InboundTelegramContent::Mention(question) => {
                 let response =
-                    answer_with_search(&state.config, &question, &lang_a, &lang_b, search).await?;
+                    answer_with_search(&state.config, question, &lang_a, &lang_b, search).await?;
                 let text_reply =
                     mention_reply_text(&lang_a, &lang_b, &response, &inbound.display_name);
-                deliver(
-                    &claim,
-                    telegram.send_message(reply(inbound.chat_id, inbound.message_id, text_reply)),
-                )
-                .await?;
+                deliver(&claim, telegram.send_message(reply(&inbound, text_reply))).await?;
                 info!(
                     chat_id = inbound.chat_id,
                     message_id = inbound.message_id,
@@ -372,14 +367,11 @@ async fn process_with_client(
     }
     .await;
     if processed.is_err() {
-        claim.finish(false).await?
+        claim.finish(false).await?;
     }
     processed
 }
 
-/// Plain-text equivalent of RedBot's two-field mention embed: a labeled
-/// bilingual question block, a labeled bilingual answer block, and a footer
-/// crediting who asked — Telegram has no embeds, so this flattens to text.
 fn mention_reply_text(
     lang_a: &str,
     lang_b: &str,
@@ -389,15 +381,15 @@ fn mention_reply_text(
     let flag_a = lang_flag(lang_a);
     let flag_b = lang_flag(lang_b);
     format!(
-        "❓ {} · {}\n{flag_a} {}\n{flag_b} {}\n\n💬 {} · {}\n{flag_a} {}\n{flag_b} {}\n\n🤖 IA · {display_name}",
-        question_term(lang_a),
-        question_term(lang_b),
-        response.question_a,
-        response.question_b,
+        "💬 {} · {}\n{flag_a} {}\n{flag_b} {}\n\n❓ {} · {}\n{flag_a} {}\n{flag_b} {}\n\n🤖 IA · {display_name}",
         answer_term(lang_a),
         answer_term(lang_b),
         response.answer_a,
         response.answer_b,
+        question_term(lang_a),
+        question_term(lang_b),
+        response.question_a,
+        response.question_b,
     )
 }
 
@@ -415,7 +407,7 @@ fn telegram_update_age_secs(message_date: Option<i64>) -> Option<u64> {
 mod tests {
     use super::*;
 
-    mod common {
+    pub(super) mod common {
         use crate as legba;
         include!("../../../tests/common/mod.rs");
     }
@@ -464,6 +456,7 @@ mod tests {
             let inbound = InboundTelegramMessage {
                 chat_id,
                 message_id,
+                message_thread_id: Some(if message_id == 7 { 12 } else { 11 }),
                 message_date: None,
                 user_id: 7,
                 display_name: "Demo".into(),
@@ -489,6 +482,16 @@ mod tests {
             .collect();
         assert!(replies[0].contains("Quip"));
         assert!(replies[3].contains("hola"));
+        assert!(replies[3].find("hello").unwrap() < replies[3].find("❓").unwrap());
+        for request in requests
+            .iter()
+            .filter(|r| r.url.path().ends_with("sendMessage"))
+        {
+            assert_eq!(
+                request.body_json::<Value>().unwrap()["message_thread_id"],
+                11
+            );
+        }
     }
     #[test]
     fn mentions_preserve_unicode_around_repeated_matches() {
@@ -507,19 +510,6 @@ mod tests {
                 .unwrap()
                 .content,
             InboundTelegramContent::Mention("İ🙂  世界  🚀".into())
-        );
-    }
-
-    #[test]
-    fn reply_reserves_space_for_ellipsis_only_on_overflow() {
-        let exact = "🙂".repeat(2048);
-        assert_eq!(reply(-42, 2, exact.clone()).text, exact);
-        let shortened = reply(-42, 2, format!("{exact}!"));
-        assert_eq!(shortened.text, format!("{}…", "🙂".repeat(2047)));
-        let prefix = "a".repeat(4095);
-        assert_eq!(
-            reply(42, 2, format!("{prefix}🙂")).text,
-            format!("{prefix}…")
         );
     }
 

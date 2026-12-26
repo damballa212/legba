@@ -3,8 +3,11 @@ name = "legba"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = []
+discord-admin = []
+
 [dependencies]
-async-trait = "0.1.83"
 base64 = "0.22"
 axum = "0.8.9"
 dotenvy = "0.15.7"

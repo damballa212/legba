@@ -7,7 +7,7 @@ targets=(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-ms
 exceptions=()
 if [[ $(date -u +%F) < 2027-01-26 ]]; then
     for target in "${targets[@]}"; do
-        packages=$(cargo tree --locked --target "$target" --prefix none -e normal,build,dev --format '{p}')
+        packages=$(cargo tree --locked --all-features --target "$target" --prefix none -e normal,build,dev --format '{p}')
         if grep -Eq '^(libsqlite3-sys|rsa) v' <<< "$packages"; then
             echo "Inactive package now active on $target. Review dependency exceptions." >&2
             exit 1

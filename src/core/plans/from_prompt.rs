@@ -57,13 +57,7 @@ pub async fn generate_plan_from_prompt(
         .send()
         .await?;
 
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(AppError::Discord(format!("AI API error {status}: {body}")));
-    }
-
-    let raw: Value = response.json().await?;
+    let raw: Value = crate::core::transport::provider_json(response).await?;
     let content = raw["choices"][0]["message"]["content"]
         .as_str()
         .ok_or_else(|| AppError::Discord("Empty AI response".to_owned()))?;
@@ -71,11 +65,8 @@ pub async fn generate_plan_from_prompt(
     let tokens = raw["usage"]["total_tokens"].as_u64().unwrap_or(0);
     info!(tokens_used = tokens, "received LLM response");
 
-    let parsed: LlmPlanResponse = serde_json::from_str(content).map_err(|e| {
-        AppError::Discord(format!(
-            "Failed to parse AI response as JSON: {e}\nRaw: {content}"
-        ))
-    })?;
+    let parsed: LlmPlanResponse = serde_json::from_str(content)
+        .map_err(|_| AppError::Discord("Invalid AI plan JSON".into()))?;
 
     let actions: Vec<PlannedAction> = parsed
         .actions
@@ -141,7 +132,7 @@ fn build_system_prompt(s: &GuildStructure) -> String {
     let roles: Vec<String> = s
         .roles
         .iter()
-        .filter(|r| !r.managed)
+        .filter(|r| !r.managed && r.id != s.guild_id)
         .map(|r| {
             let bits = parse_permissions(&r.permissions);
             let mut named = Vec::new();
@@ -172,7 +163,7 @@ CATEGORIES:
 CHANNELS:
 {channels}
 
-ROLES (non-managed):
+ROLES (excluding managed roles and @everyone):
 {roles}
 
 RESPOND WITH ONLY a JSON object in this exact format:
@@ -208,18 +199,17 @@ update_topic:
   {{"kind":"update_topic","channel_id":"ID","old_topic":null,"new_topic":"text"}}
 
 set_channel_permissions:
-  {{"kind":"set_channel_permissions","channel_id":"ID","channel_name":"name","overwrite_id":"ROLE_OR_USER_ID","overwrite_name":"display name","overwrite_type":0,"allow":ALLOW_BITS,"deny":DENY_BITS}}
-  overwrite_type: 0=role, 1=member. allow/deny are integer permission bits (0 = no change in that direction).
+  {{"kind":"set_channel_permissions","channel_id":"ID","channel_name":"name","overwrite_id":"ROLE_ID","overwrite_name":"display name","overwrite_type":0,"allow":ALLOW_BITS,"deny":DENY_BITS}}
+  Only deny permissions on a new role overwrite. Use overwrite_type 0, allow 0 and a nonzero deny mask.
   Common deny bits: SEND_MESSAGES=2048, ADD_REACTIONS=64, CREATE_PUBLIC_THREADS=34359738368
-  For @everyone: use overwrite_id = guild_id ("{guild_id}"), overwrite_name = "@everyone", overwrite_type = 0
-  Example — make #reglas read-only for @everyone: {{"kind":"set_channel_permissions","channel_id":"CHANNEL_ID","channel_name":"reglas","overwrite_id":"{guild_id}","overwrite_name":"@everyone","overwrite_type":0,"allow":0,"deny":2048}}
 
 RULES:
+- Leave @everyone and managed roles for manual review. Return an empty actions list if no applicable changes remain.
 - Only use IDs that exist in the guild data above.
 - For move_channel, old_category_id is the channel's current parent_id (null if it has none).
 - For modify_role_permissions: use perms_raw as old_permissions. Use the pre-calculated "without_X" value as new_permissions — do NOT try to compute bit math yourself.
 - For set_channel_permissions: NEVER use modify_role_permissions to restrict a single channel — always use set_channel_permissions with channel-specific overwrites.
-- Do NOT invent IDs. If you need to reference a channel/category you're creating, create it first and use a placeholder only if absolutely necessary.
+- Do NOT invent IDs or use placeholders. Defer actions that depend on newly created resources.
 - Keep actions minimal and focused on the user's request.
 - Return ONLY valid JSON — no markdown, no explanation outside the JSON object."#,
         guild_name = s.guild_name,

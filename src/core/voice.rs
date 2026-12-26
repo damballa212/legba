@@ -25,6 +25,24 @@ pub(crate) async fn transcribe_and_translate(
     mime_type: &str,
     request: impl FnOnce(String, TranslationSourceType) -> TranslationRequest,
 ) -> AppResult<(String, TranslationResult)> {
+    let (transcript, source) = transcribe_input(config, input, mime_type).await?;
+    let req = request(transcript, source);
+    let result = service::translate(config, db, &req).await?;
+    if result.translated.trim().is_empty() {
+        return Err(AppError::Discord(
+            "Translation returned empty response".into(),
+        ));
+    }
+    Ok((req.text, result))
+}
+
+/// Keep audio failures distinct from translation failures so a caption can
+/// still be translated without replaying a request to the text provider.
+pub(crate) async fn transcribe_input(
+    config: &AppConfig,
+    input: AudioInput<'_>,
+    mime_type: &str,
+) -> AppResult<(String, TranslationSourceType)> {
     if !config.ai_enabled {
         return Err(AppError::Config("AI features are not enabled".into()));
     }
@@ -58,14 +76,7 @@ pub(crate) async fn transcribe_and_translate(
             AppError::Discord("Whisper returned empty transcription".into())
         });
     }
-    let req = request(transcript, source);
-    let result = service::translate(config, db, &req).await?;
-    if result.translated.trim().is_empty() {
-        return Err(AppError::Discord(
-            "Translation returned empty response".into(),
-        ));
-    }
-    Ok((req.text, result))
+    Ok((transcript, source))
 }
 
 async fn call_whisper(
@@ -139,7 +150,7 @@ pub(crate) async fn translated_voice(
     let pcm = call_openai_tts(
         (key.expose_secret(), url, model),
         &result.translated,
-        &result.target_lang,
+        config.tts_voice_for(&result.target_lang),
     )
     .await?;
     pcm_to_ogg_opus(&pcm, 24_000).await
@@ -148,12 +159,12 @@ pub(crate) async fn translated_voice(
 async fn call_openai_tts(
     (api_key, base_url, model): (&str, &str, &str),
     text: &str,
-    target_lang: &str,
+    voice: &str,
 ) -> Result<Vec<u8>, AppError> {
     let payload = json!({
         "model": model,
         "input": text,
-        "voice": tts_voice_for_lang(target_lang),
+        "voice": voice,
         "response_format": "pcm",
     });
 
@@ -175,14 +186,6 @@ async fn call_openai_tts(
     }
 
     audio::read_bounded(resp, audio::MAX_BYTES).await
-}
-
-fn tts_voice_for_lang(lang: &str) -> &'static str {
-    match lang {
-        "ja" => "nova",
-        "ru" | "ky" => "onyx",
-        _ => "alloy",
-    }
 }
 
 // ── Discord voice message posting ───────────────────────────────────────────

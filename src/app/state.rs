@@ -62,7 +62,14 @@ impl AppState {
                 "postgres://postgres:postgres@localhost:5432/legba",
             ),
             ("DISCORD_BOT_TOKEN", "test-token"),
-            ("DISCORD_ADMIN_ENABLED", "true"),
+            (
+                "DISCORD_ADMIN_ENABLED",
+                if cfg!(feature = "discord-admin") {
+                    "true"
+                } else {
+                    "false"
+                },
+            ),
             ("API_ADMIN_TOKEN", "test-admin-token"),
             ("RUST_LOG", "info"),
         ])

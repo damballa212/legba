@@ -13,6 +13,9 @@ pub struct TelegramMessage {
     pub chat: TelegramChat,
     pub date: Option<i64>,
     pub text: Option<String>,
+    pub caption: Option<String>,
+    pub message_thread_id: Option<i64>,
+    pub is_topic_message: Option<bool>,
     pub voice: Option<TelegramVoice>,
 }
 
@@ -45,6 +48,7 @@ pub struct TelegramVoice {
 pub enum InboundTelegramContent {
     Text(String),
     Voice {
+        caption: Option<String>,
         file_id: String,
         mime_type: Option<String>,
     },
@@ -58,6 +62,7 @@ pub enum InboundTelegramContent {
 pub struct InboundTelegramMessage {
     pub chat_id: i64,
     pub message_id: i64,
+    pub message_thread_id: Option<i64>,
     pub message_date: Option<i64>,
     pub user_id: i64,
     pub display_name: String,
@@ -87,6 +92,8 @@ pub struct TelegramReplyParameters {
 #[derive(Debug, Clone, Serialize)]
 pub struct TelegramSendMessageRequest {
     pub chat_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_thread_id: Option<i64>,
     pub text: String,
     pub disable_notification: bool,
     pub reply_parameters: TelegramReplyParameters,
@@ -96,6 +103,7 @@ impl TelegramSendMessageRequest {
     pub fn translation_reply(chat_id: i64, message_id: i64, text: impl Into<String>) -> Self {
         Self {
             chat_id,
+            message_thread_id: None,
             text: text.into(),
             disable_notification: true,
             reply_parameters: TelegramReplyParameters { message_id },

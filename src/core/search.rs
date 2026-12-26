@@ -2,8 +2,6 @@ use serde_json::Value;
 use std::time::Duration;
 use tracing::warn;
 
-use crate::core::errors::AppError;
-
 /// Call Tavily Search API and return a short context string ready to inject
 /// into an LLM prompt. Returns None if the key is missing or the call fails.
 pub async fn tavily_search(api_key: &str, query: &str) -> Option<String> {
@@ -36,13 +34,9 @@ async fn search_at(endpoint: &str, api_key: &str, query: &str) -> Option<String>
         return None;
     }
 
-    let raw: Value = response
-        .json()
+    let raw: Value = crate::core::transport::provider_json(response)
         .await
-        .map_err(|e| {
-            warn!("Tavily JSON parse failed");
-            AppError::Discord(e.to_string())
-        })
+        .inspect_err(|_| warn!("Tavily response unavailable"))
         .ok()?;
 
     // Prefer Tavily's own summarized answer, fall back to top snippets

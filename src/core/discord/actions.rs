@@ -7,6 +7,7 @@ use crate::core::{
 };
 
 // Keep an omitted overwrite list distinct from a confirmed empty one.
+#[cfg(feature = "discord-admin")]
 #[derive(serde::Deserialize)]
 pub(crate) struct PlanChannel {
     pub id: String,
@@ -19,6 +20,7 @@ pub(crate) struct PlanChannel {
     pub permission_overwrites: Option<Vec<super::PermissionOverwrite>>,
 }
 
+#[cfg(feature = "discord-admin")]
 impl DiscordClient {
     pub(crate) async fn check_member(&self, guild_id: &str, user_id: &str) -> AppResult<()> {
         let url = format!("{}/guilds/{guild_id}/members/{user_id}", self.base_url);
@@ -455,7 +457,9 @@ impl DiscordClient {
         debug!("channel permission overwrite deleted");
         Ok(())
     }
+}
 
+impl DiscordClient {
     /// Send a message to a channel, optionally with embeds and as a reply to another message.
     /// Replies never ping the original author (mirrors RedBot's `mention_author=False`).
     #[instrument(skip_all, name = "discord.create_message")]

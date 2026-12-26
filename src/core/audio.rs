@@ -44,22 +44,7 @@ pub async fn download_discord(raw: &str) -> AppResult<Vec<u8>> {
     read_bounded(response, MAX_BYTES).await
 }
 
-pub async fn read_bounded(mut res: reqwest::Response, limit: usize) -> AppResult<Vec<u8>> {
-    if !res.status().is_success() || res.content_length().is_some_and(|n| n > limit as u64) {
-        return Err(invalid());
-    }
-    let mut result = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(|e| e.without_url())? {
-        if chunk.len() > limit - result.len() {
-            return Err(invalid());
-        }
-        result.extend_from_slice(&chunk);
-    }
-    if result.is_empty() {
-        return Err(invalid());
-    }
-    Ok(result)
-}
+pub use crate::core::transport::read_bounded;
 
 /// Read and write concurrently to avoid blocking on a full pipe. Killing the
 /// child on drop also stops work when the caller times out or cancels.

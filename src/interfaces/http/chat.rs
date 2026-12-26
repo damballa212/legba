@@ -27,6 +27,7 @@ pub async fn chat(
     Path(_guild_id): Path<String>,
     Json(body): Json<ChatRequest>,
 ) -> Result<(StatusCode, Json<ChatResponse>), AppErrorResponse> {
+    super::validate_text_length(&body.question)?;
     let response = answer_bilingual(&state.config, &body.question, &body.lang_a, &body.lang_b)
         .await
         .map_err(AppErrorResponse)?;

@@ -10,12 +10,13 @@ use uuid::Uuid;
 
 use crate::{
     app::AppState,
-    core::auth::discord::VerifiedOwner,
     core::{
         audit::{AuditAction, AuditLog, AuditLogRepository, AuditStatus},
+        auth::discord::{VerifiedOwner, authorize_plan},
+        discord::GuildStructure,
         errors::AppError,
         plans::{
-            ActionKind, GenerationOptions, Plan, PlanStatus, PlannedAction,
+            ActionKind, GenerationOptions, Plan, PlanStatus, PlannedAction, ValidationResult,
             generate_plan_from_audit, generate_plan_from_prompt, lifecycle, load_plan,
             prepare_plan_for_confirmation_with_structure, save_plan, transition, validate_plan,
         },
@@ -53,11 +54,30 @@ pub struct GetPlanResponse {
 
 // ─── Handlers ───────────────────────────────────────────────────────────────
 
-/// POST /guilds/{guild_id}/plans
-///
-/// Creates a plan from the provided actions, immediately validates it, and
-/// returns both the plan and the validation result. The plan is persisted
-/// to PostgreSQL immediately; no in-memory fallback is allowed.
+/// Validate the whole draft before preparing any action or persisting anything.
+pub(super) async fn store_candidate(
+    state: &AppState,
+    guild_id: &str,
+    plan: &mut Plan,
+    preview: Option<&GuildStructure>,
+) -> Result<ValidationResult, AppErrorResponse> {
+    if plan.guild_id != guild_id || preview.is_some_and(|s| s.guild_id != guild_id) {
+        return Err(AppError::Unauthorized("Plan guild mismatch".into()).into());
+    }
+    if plan.status != PlanStatus::Draft {
+        return Err(AppError::Validation("Expected a draft plan".into()).into());
+    }
+    let validation = validate_plan(plan);
+    if validation.valid {
+        authorize_plan(state.discord_client()?, plan).await?;
+        if let Some(structure) = preview {
+            prepare_plan_for_confirmation_with_structure(plan, structure);
+        }
+        save_plan(required_pool(state)?, plan).await?;
+    }
+    Ok(validation)
+}
+
 #[instrument(skip_all, name = "http.create_plan")]
 pub async fn create_plan(
     Extension(owner): Extension<VerifiedOwner>,
@@ -69,8 +89,8 @@ pub async fn create_plan(
 
     let actions: Vec<PlannedAction> = body.actions.into_iter().map(PlannedAction::new).collect();
 
-    let plan = Plan::new(guild_id.clone(), body.description).with_actions(actions);
-    let validation = validate_plan(&plan);
+    let mut plan = Plan::new(guild_id.clone(), body.description).with_actions(actions);
+    let validation = store_candidate(&state, &guild_id, &mut plan, None).await?;
     let pool = required_pool(&state)?;
 
     info!(
@@ -78,8 +98,6 @@ pub async fn create_plan(
         error_count = validation.errors.len(),
         "plan validated"
     );
-
-    save_plan(pool, &plan).await.map_err(AppErrorResponse)?;
 
     // Log audit entry
     let status_for_log = if validation.valid {
@@ -163,12 +181,15 @@ pub async fn dry_run(
         ))));
     }
 
-    crate::core::auth::discord::authorize_plan(state.discord_client()?, &plan).await?;
+    authorize_plan(state.discord_client()?, &plan).await?;
     let structure = state
         .discord_client()?
         .get_guild_structure(&guild_id)
         .await
         .map_err(AppErrorResponse)?;
+    if structure.guild_id != guild_id {
+        return Err(AppError::Unauthorized("Guild mismatch".into()).into());
+    }
     let result = prepare_plan_for_confirmation_with_structure(&mut plan, &structure);
     plan.status = original_status;
     transition(pool, &plan, PlanStatus::DryRun).await?;
@@ -238,6 +259,9 @@ pub async fn confirm_plan(
         ))));
     }
 
+    if !validate_plan(&plan).valid {
+        return Err(AppError::Validation("Invalid plan".into()).into());
+    }
     // Verify plan has been dry-run
     if plan.status != PlanStatus::DryRun {
         return Err(AppErrorResponse(AppError::Validation(format!(
@@ -246,7 +270,7 @@ pub async fn confirm_plan(
         ))));
     }
 
-    crate::core::auth::discord::authorize_plan(state.discord_client()?, &plan).await?;
+    authorize_plan(state.discord_client()?, &plan).await?;
     transition(pool, &plan, PlanStatus::Confirmed).await?;
 
     info!("plan confirmed");
@@ -294,7 +318,7 @@ pub async fn apply_plan(
         return Err(AppError::PlanNotConfirmed(plan_id).into());
     }
     let discord = state.discord_client()?;
-    crate::core::auth::discord::authorize_plan(discord, &plan).await?;
+    authorize_plan(discord, &plan).await?;
     let result = lifecycle::apply(pool, &plan, discord).await?;
 
     let message = if result.success {
@@ -392,7 +416,7 @@ pub async fn rollback(
     }
 
     let discord = state.discord_client()?;
-    crate::core::auth::discord::authorize_plan(discord, &plan).await?;
+    authorize_plan(discord, &plan).await?;
     let result = lifecycle::rollback(pool, &plan, discord).await?;
 
     let status_for_log = if result.success {
@@ -499,7 +523,7 @@ pub async fn generate_plan(
     };
 
     // Run audit if requested
-    let (plan, audit_summary) = if body.run_audit {
+    let (mut plan, audit_summary) = if body.run_audit {
         // Fetch guild structure
         let structure = state
             .discord_client()?
@@ -507,6 +531,9 @@ pub async fn generate_plan(
             .await
             .map_err(AppErrorResponse)?;
 
+        if structure.guild_id != guild_id {
+            return Err(AppError::Unauthorized("Guild mismatch".into()).into());
+        }
         // Run audit
         let report = audit_guild_structure(&structure);
 
@@ -528,7 +555,7 @@ pub async fn generate_plan(
     };
 
     // Validate the generated plan
-    let validation = validate_plan(&plan);
+    let validation = store_candidate(&state, &guild_id, &mut plan, None).await?;
 
     info!(
         actions = plan.actions.len(),
@@ -537,7 +564,6 @@ pub async fn generate_plan(
     );
 
     let pool = required_pool(&state)?;
-    save_plan(pool, &plan).await.map_err(AppErrorResponse)?;
 
     // Log audit entry
     let status_for_log = if validation.valid {
@@ -569,7 +595,7 @@ pub async fn generate_plan(
     let status = if validation.valid {
         StatusCode::CREATED
     } else {
-        StatusCode::OK // Return 200 even if invalid, client can check validation
+        StatusCode::UNPROCESSABLE_ENTITY
     };
 
     Ok((
@@ -643,18 +669,16 @@ pub async fn ask_plan(
         .await
         .map_err(AppErrorResponse)?;
 
+    if structure.guild_id != guild_id {
+        return Err(AppError::Unauthorized("Guild mismatch".into()).into());
+    }
     let mut plan = generate_plan_from_prompt(&body.prompt, &structure, &state.config)
         .await
         .map_err(AppErrorResponse)?;
 
-    let validation = validate_plan(&plan);
-
-    if validation.valid {
-        prepare_plan_for_confirmation_with_structure(&mut plan, &structure);
-    }
+    let validation = store_candidate(&state, &guild_id, &mut plan, Some(&structure)).await?;
 
     let pool = required_pool(&state)?;
-    save_plan(pool, &plan).await.map_err(AppErrorResponse)?;
 
     log_audit(
         &owner.0,
@@ -678,7 +702,7 @@ pub async fn ask_plan(
     let status = if validation.valid {
         StatusCode::CREATED
     } else {
-        StatusCode::OK
+        StatusCode::UNPROCESSABLE_ENTITY
     };
     Ok((status, Json(AskPlanResponse { plan, validation })))
 }

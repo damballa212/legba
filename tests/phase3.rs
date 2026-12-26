@@ -1,3 +1,5 @@
+#![cfg(feature = "discord-admin")]
+
 use legba::core::{
     discord::{Channel, ChannelType, GuildStructure},
     plans::{

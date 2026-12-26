@@ -1,3 +1,5 @@
+#![cfg(feature = "discord-admin")]
+
 // Fase 5: Historial de Auditorías
 // Tests for audit log models and functionality
 

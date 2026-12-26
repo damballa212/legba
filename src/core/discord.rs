@@ -195,7 +195,7 @@ impl fmt::Debug for DiscordClient {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "discord-admin"))]
 impl DiscordClient {
     pub(crate) fn mock(base_url: String) -> Self {
         let mut client = Self::new("fixture".into()).unwrap();

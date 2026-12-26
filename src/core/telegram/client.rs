@@ -118,15 +118,37 @@ impl TelegramClient {
         self.download_file(&file_path).await
     }
 
-    pub async fn send_message(&self, payload: TelegramSendMessageRequest) -> AppResult<()> {
+    pub async fn send_message(&self, mut payload: TelegramSendMessageRequest) -> AppResult<()> {
+        const MAX_UNITS: usize = 4096;
+        let text = std::mem::take(&mut payload.text);
+        let mut units = 0;
+        for ch in text.chars() {
+            if units + ch.len_utf16() > MAX_UNITS {
+                self.send_part(&payload).await?;
+                payload.text.clear();
+                units = 0;
+            }
+            payload.text.push(ch);
+            units += ch.len_utf16();
+        }
+        self.send_part(&payload).await
+    }
+
+    async fn send_part(&self, payload: &TelegramSendMessageRequest) -> AppResult<()> {
         let response = self
             .http
             .post(self.method_url("sendMessage"))
-            .json(&payload)
+            .json(payload)
             .send()
             .await
             .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
 
+        if !response.status().is_success() {
+            return Err(AppError::Discord(format!(
+                "Telegram HTTP {}",
+                response.status()
+            )));
+        }
         parse_telegram_response::<serde_json::Value>(
             response
                 .json::<TelegramApiResponse<serde_json::Value>>()
@@ -139,6 +161,7 @@ impl TelegramClient {
         &self,
         chat_id: i64,
         message_id: i64,
+        message_thread_id: Option<i64>,
         ogg: Vec<u8>,
         duration_secs: i64,
     ) -> AppResult<()> {
@@ -147,7 +170,7 @@ impl TelegramClient {
             .mime_str("audio/ogg")
             .map_err(|e| AppError::Discord(format!("MIME error: {e}")))?;
 
-        let form = reqwest::multipart::Form::new()
+        let mut form = reqwest::multipart::Form::new()
             .text("chat_id", chat_id.to_string())
             .text("duration", duration_secs.to_string())
             .text("disable_notification", "true")
@@ -156,6 +179,9 @@ impl TelegramClient {
                 json!({ "message_id": message_id }).to_string(),
             )
             .part("voice", part);
+        if let Some(id) = message_thread_id {
+            form = form.text("message_thread_id", id.to_string());
+        }
 
         let response = self
             .http
@@ -165,6 +191,12 @@ impl TelegramClient {
             .await
             .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
 
+        if !response.status().is_success() {
+            return Err(AppError::Discord(format!(
+                "Telegram HTTP {}",
+                response.status()
+            )));
+        }
         parse_telegram_response::<serde_json::Value>(
             response
                 .json::<TelegramApiResponse<serde_json::Value>>()

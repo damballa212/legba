@@ -62,6 +62,11 @@ pub struct ExecutionStep {
 pub async fn save_plan(pool: &PgPool, plan: &Plan) -> AppResult<()> {
     debug!("saving plan");
 
+    if !matches!(plan.status, PlanStatus::Draft | PlanStatus::DryRun)
+        || !super::validate_plan(plan).valid
+    {
+        return Err(AppError::Validation("Invalid initial plan".into()));
+    }
     let status_str = status_name(plan.status);
     let mut tx = pool.begin().await?;
     // Insert only. Existing plans retain action identities and execution history.
@@ -197,6 +202,9 @@ fn status_name(status: PlanStatus) -> &'static str {
 /// Compare and set the persisted state before scheduling any external effect.
 pub async fn transition(pool: &PgPool, plan: &Plan, to: PlanStatus) -> AppResult<()> {
     use PlanStatus::*;
+    if to != Reconciliation && !super::validate_plan(plan).valid {
+        return Err(AppError::Validation("Invalid plan".into()));
+    }
     if !matches!(
         (plan.status, to),
         (Draft | Validated, DryRun)
@@ -220,6 +228,49 @@ pub async fn transition(pool: &PgPool, plan: &Plan, to: PlanStatus) -> AppResult
     .await?;
     if changed.rows_affected() != 1 {
         return Err(AppError::Validation("Stale plan state".into()));
+    }
+    if to != Reconciliation {
+        let stored = sqlx::query(
+            "SELECT id, position, payload FROM planned_actions WHERE plan_id=$1 ORDER BY position FOR UPDATE",
+        )
+        .bind(plan.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        if stored.len() != plan.actions.len() {
+            return Err(AppError::Validation("Plan action count changed".into()));
+        }
+        for (position, (row, action)) in stored.iter().zip(&plan.actions).enumerate() {
+            let payload = serde_json::to_value(&action.action)?;
+            if row.get::<i32, _>("position") != position as i32
+                || row.get::<Uuid, _>("id") != action.id
+                || row.get::<serde_json::Value, _>("payload") != payload
+            {
+                return Err(AppError::Validation("Plan actions changed".into()));
+            }
+        }
+    }
+    if let Applied | RollingBack | RolledBack = to {
+        let expected = if to == RolledBack {
+            "rolled_back"
+        } else {
+            "applied"
+        };
+        let complete: i64 = sqlx::query_scalar(
+            r#"
+            SELECT count(*) FROM plan_execution_steps s
+            JOIN planned_actions a ON a.plan_id=s.plan_id AND a.id=s.action_id
+            WHERE s.plan_id=$1 AND s.status=$2 AND s.position=a.position
+                AND s.action_payload=a.payload AND s.rollback_payload IS NOT NULL
+                AND s.resource_id IS NOT NULL
+            "#,
+        )
+        .bind(plan.id)
+        .bind(expected)
+        .fetch_one(&mut *tx)
+        .await?;
+        if complete != plan.actions.len() as i64 {
+            return Err(AppError::Validation("Incomplete execution history".into()));
+        }
     }
     if to == DryRun {
         for action in &plan.actions {
@@ -271,43 +322,29 @@ pub async fn save_execution_steps(
             )));
         };
 
+        if !rollback_action.matches_action(action) {
+            return Err(AppError::Validation("Mismatched rollback action".into()));
+        }
         let rollback_payload = serde_json::to_value(rollback_action)?;
 
         let written = sqlx::query(
             r#"
-            INSERT INTO plan_execution_steps (
-                id,
-                plan_id,
-                action_id,
-                position,
-                action_payload,
-                resource_id,
-                rollback_payload,
-                status,
-                error_message,
-                created_at,
-                updated_at
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, now(), now())
-            ON CONFLICT (plan_id, action_id) DO UPDATE SET
-                position = EXCLUDED.position,
-                action_payload = EXCLUDED.action_payload,
-                resource_id = EXCLUDED.resource_id,
-                rollback_payload = EXCLUDED.rollback_payload,
-                status = EXCLUDED.status,
-                error_message = NULL,
-                updated_at = now()
-            WHERE plan_execution_steps.status = 'attempting'
+            UPDATE plan_execution_steps AS step
+            SET resource_id = $5, rollback_payload = $6, status = 'applied',
+                error_message = NULL, updated_at = now()
+            FROM plans AS p
+            WHERE step.plan_id = $1 AND step.action_id = $2 AND step.position = $3
+                AND step.action_payload = $4 AND step.status = 'attempting'
+                AND p.id = step.plan_id AND p.guild_id = $7 AND p.status = 'applying'
             "#,
         )
-        .bind(Uuid::new_v4())
         .bind(plan.id)
         .bind(action.id)
         .bind(position as i32)
         .bind(serde_json::to_value(&action.action)?)
         .bind(&rollback_action.resource_id)
         .bind(rollback_payload)
-        .bind(ExecutionStepStatus::Applied.as_str())
+        .bind(&plan.guild_id)
         .execute(pool)
         .await?;
         if written.rows_affected() != 1 {
@@ -385,6 +422,10 @@ pub async fn update_execution_step_status(
         UPDATE plan_execution_steps
         SET status = $1, error_message = $2, updated_at = now()
         WHERE id = $3
+          AND ((status = 'applied' AND $1 = 'uncertain')
+            OR (status = 'uncertain' AND $1 IN ('rolled_back', 'rollback_failed')))
+          AND EXISTS (SELECT 1 FROM plans p WHERE p.id = plan_execution_steps.plan_id
+                      AND p.status = 'rolling_back')
         "#,
     )
     .bind(status.as_str())

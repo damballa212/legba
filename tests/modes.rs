@@ -162,8 +162,17 @@ async fn api_token_enables_translation_and_discord_admin_requires_opt_in() {
         vec![API, DISCORD],
         vec![API, DISCORD, ADMIN, ("DISCORD_GATEWAY_ENABLED", "false")],
     ] {
-        let cfg = config(&settings).unwrap();
         let admin = settings.contains(&ADMIN);
+        if admin && !cfg!(feature = "discord-admin") {
+            assert!(
+                config(&settings)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("--features discord-admin")
+            );
+            continue;
+        }
+        let cfg = config(&settings).unwrap();
         if admin {
             assert!(!cfg.discord_gateway_enabled);
         }
@@ -244,6 +253,86 @@ async fn live_body_limit_accounts_for_base64_only_on_live_route() {
             app.clone().oneshot(request).await.unwrap().status(),
             expected,
             "{path}"
+        );
+    }
+}
+
+#[test]
+fn platform_language_defaults_and_speech_override_are_independent() {
+    let cfg = config(&[
+        ("DISCORD_DEFAULT_LANG_A", "EN"),
+        ("DISCORD_DEFAULT_LANG_B", "de"),
+        ("TTS_VOICE", "custom"),
+        ("TTS_VOICES", "ja=demo, en=alternate"),
+    ])
+    .unwrap();
+    assert_eq!(
+        (&*cfg.discord_default_lang_a, &*cfg.discord_default_lang_b),
+        ("en", "de")
+    );
+    assert_eq!(&cfg.telegram_default_lang_a, "es");
+    assert_eq!(cfg.tts_voice_for("ja"), "demo");
+    assert_eq!(cfg.tts_voice_for("en"), "alternate");
+    assert_eq!(cfg.tts_voice_for("ru"), "custom");
+    assert_eq!(config(&[]).unwrap().tts_voice_for("ru"), "onyx");
+    for field in [
+        ("DISCORD_DEFAULT_LANG_B", "es"),
+        ("TTS_VOICES", "invalid"),
+        ("TTS_VOICES", "ja=x,JA=y"),
+        ("TTS_VOICES", "en="),
+    ] {
+        assert!(config(&[field]).is_err());
+    }
+    assert!(config(&[]).unwrap().server_addr().ip().is_loopback());
+}
+
+#[test]
+fn invalid_provider_settings_stop_the_real_binary_before_database_access() {
+    let sandbox = std::env::temp_dir().join(format!("quip-startup-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&sandbox).unwrap();
+    std::fs::write(sandbox.join(".env"), "").unwrap();
+    for (key, target) in [
+        ("WHISPER_BASE_URL", "invalid"),
+        ("TTS_BASE_URL", "https://other.invalid"),
+        ("TRANSLATION_FALLBACK_BASE_URL", "https://other.invalid"),
+        ("TRANSLATION_FALLBACK2_BASE_URL", "invalid"),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_legba"))
+            .current_dir(&sandbox)
+            .env_clear()
+            .env("DATABASE_URL", "invalid")
+            .env("AI_ENABLED", "true")
+            .env("TRANSLATION_BASE_URL", "https://primary.invalid")
+            .env("TRANSLATION_API_KEY", "fixture")
+            .env("TRANSLATION_FALLBACK_MODEL", "one")
+            .env("TRANSLATION_FALLBACK_BASE_URL", "https://primary.invalid")
+            .env("TRANSLATION_FALLBACK2_MODEL", "two")
+            .env("TRANSLATION_FALLBACK2_BASE_URL", "https://primary.invalid")
+            .env(key, target)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(key), "{key}");
+        assert!(!stderr.contains("fixture"));
+    }
+    std::fs::remove_file(sandbox.join(".env")).unwrap();
+    std::fs::remove_dir(sandbox).unwrap();
+}
+
+#[tokio::test]
+async fn oversized_operator_text_is_rejected_before_provider_access() {
+    let app = build_router(AppState::for_tests_with_config(config(&[API]).unwrap()).unwrap());
+    for (path, field) in [("translate", "text"), ("chat", "question")] {
+        let payload = serde_json::json!({(field):"🙂".repeat(4097),"lang_a":"es","lang_b":"en"});
+        let request = Request::post(format!("/guilds/1/{path}"))
+            .header("content-type", "application/json")
+            .header("x-api-key", "api")
+            .body(Body::from(payload.to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
         );
     }
 }

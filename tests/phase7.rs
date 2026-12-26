@@ -1,6 +1,6 @@
-use legba::core::ai::{
-    AiAnalysisRequest, AiProvider, AnalysisType, Priority, SuggestionType, create_ai_client,
-};
+#![cfg(feature = "discord-admin")]
+
+use legba::core::ai::{AiAnalysisRequest, AnalysisType, OpenAiClient, Priority, SuggestionType};
 
 #[tokio::test]
 async fn ai_analysis_request_builder_works() {
@@ -55,21 +55,41 @@ fn priority_has_all_levels() {
     assert_eq!(priorities.len(), 4);
 }
 
-#[test]
-fn create_ai_client_rejects_unsupported_runtime_providers() {
-    let err = create_ai_client(AiProvider::Claude, "test-key")
-        .err()
-        .unwrap();
-    assert!(err.to_string().contains("Claude"));
-
-    let err = create_ai_client(AiProvider::Gemini, "test-key")
-        .err()
-        .unwrap();
-    assert!(err.to_string().contains("Gemini"));
+async fn analyze_response(
+    body: String,
+) -> Result<legba::core::ai::AiAnalysisResponse, legba::core::errors::AppError> {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+    let server = MockServer::start().await;
+    Mock::given(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .expect(1)
+        .mount(&server)
+        .await;
+    OpenAiClient::new("fixture")
+        .with_base_url(server.uri())
+        .analyze(&AiAnalysisRequest::new("test", AnalysisType::AuditAnalysis))
+        .await
 }
 
-#[test]
-fn create_ai_client_requires_non_empty_api_key() {
-    let err = create_ai_client(AiProvider::OpenAi, "   ").err().unwrap();
-    assert!(err.to_string().contains("API key"));
+#[tokio::test]
+async fn free_text_never_invents_suggestions_confidence_or_usage() {
+    let result = analyze_response(
+        r#"{"choices":[{"message":{"content":"Do not create a category"}}]}"#.into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.analysis, "Do not create a category");
+    assert!(result.suggestions.is_empty());
+    assert_eq!(result.confidence, None);
+    assert_eq!(result.tokens_used, None);
+}
+
+#[tokio::test]
+async fn analysis_rejects_empty_or_oversized_data() {
+    for body in [
+        r#"{"choices":[]}"#.into(),
+        serde_json::json!({"choices":[{"message":{"content":"a".repeat(512*1024)}}]}).to_string(),
+    ] {
+        assert!(analyze_response(body).await.is_err());
+    }
 }

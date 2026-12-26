@@ -1,14 +1,10 @@
-use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::json;
 use tracing::{debug, info, instrument};
 
 use crate::core::{
-    ai::models::{
-        AiAnalysisRequest, AiAnalysisResponse, AiProvider, AiSuggestion, AnalysisType, Priority,
-        SuggestionType,
-    },
+    ai::models::{AiAnalysisRequest, AiAnalysisResponse, AiProvider, AnalysisType},
     errors::{AppError, AppResult},
 };
 
@@ -66,7 +62,7 @@ impl OpenAiClient {
 
         debug!("making AI API request");
 
-        let url = format!("{}/chat/completions", self.base_url);
+        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let response = self
             .client
             .post(&url)
@@ -76,37 +72,24 @@ impl OpenAiClient {
             .send()
             .await?;
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(AppError::Discord(format!(
-                "AI API error {}: {}",
-                status, error_text
-            )));
-        }
-
-        let api_response: OpenAiResponse = response.json().await?;
-
+        let api_response: OpenAiResponse = crate::core::transport::provider_json(response).await?;
         let content = api_response
             .choices
-            .first()
-            .and_then(|c| c.message.content.clone())
-            .unwrap_or_default();
+            .into_iter()
+            .next()
+            .and_then(|choice| choice.message.content)
+            .filter(|message| !message.trim().is_empty())
+            .ok_or_else(|| AppError::Discord("Empty AI analysis".into()))?;
+        let tokens_used = api_response.usage.map(|usage| usage.total_tokens);
+        info!(?tokens_used, "received response from AI API");
 
-        info!(
-            tokens_used = api_response.usage.total_tokens,
-            "received response from AI API"
-        );
-
-        // Parse the response to extract suggestions
-        let suggestions = self.parse_suggestions(&content, request.analysis_type);
-
+        // Free-form text is neither an actionable suggestion nor a confidence estimate.
         Ok(AiAnalysisResponse {
             provider: AiProvider::OpenAi,
             analysis: content,
-            suggestions,
-            confidence: Some(0.8), // Could be calculated based on response
-            tokens_used: Some(api_response.usage.total_tokens),
+            suggestions: Vec::new(),
+            confidence: None,
+            tokens_used,
         })
     }
 
@@ -146,81 +129,13 @@ impl OpenAiClient {
             request.context
         )
     }
-
-    fn parse_suggestions(&self, content: &str, _analysis_type: AnalysisType) -> Vec<AiSuggestion> {
-        // Simple parsing - in production, you'd want more sophisticated parsing
-        // or use structured output from the AI
-        let mut suggestions = Vec::new();
-
-        // Look for common patterns in the response
-        if content.to_lowercase().contains("create") && content.to_lowercase().contains("category")
-        {
-            suggestions.push(AiSuggestion::new(
-                SuggestionType::CreateChannel,
-                "Create organization category",
-                "Consider creating a category to organize channels",
-                Priority::Medium,
-                true,
-            ));
-        }
-
-        if content.to_lowercase().contains("permission")
-            && content.to_lowercase().contains("dangerous")
-        {
-            suggestions.push(AiSuggestion::new(
-                SuggestionType::ModifyPermissions,
-                "Review dangerous permissions",
-                "Review and restrict dangerous permissions",
-                Priority::High,
-                false,
-            ));
-        }
-
-        suggestions
-    }
-}
-
-/// Create an AI client based on provider.
-///
-/// Unsupported providers return an error instead of falling back to a mock.
-pub fn create_ai_client(
-    provider: AiProvider,
-    api_key: impl Into<String>,
-) -> AppResult<Box<dyn AiClient>> {
-    let api_key = api_key.into();
-    if api_key.trim().is_empty() {
-        return Err(AppError::Config("AI API key cannot be empty".to_owned()));
-    }
-
-    match provider {
-        AiProvider::OpenAi => Ok(Box::new(OpenAiClient::new(api_key))),
-        AiProvider::Claude => Err(AppError::Config(
-            "Claude provider is not implemented; configure OpenAI/OpenRouter instead".to_owned(),
-        )),
-        AiProvider::Gemini => Err(AppError::Config(
-            "Gemini provider is not implemented; configure OpenAI/OpenRouter instead".to_owned(),
-        )),
-    }
-}
-
-/// Trait for AI clients
-#[async_trait]
-pub trait AiClient: Send + Sync {
-    async fn analyze(&self, request: &AiAnalysisRequest) -> AppResult<AiAnalysisResponse>;
-}
-
-#[async_trait]
-impl AiClient for OpenAiClient {
-    async fn analyze(&self, request: &AiAnalysisRequest) -> AppResult<AiAnalysisResponse> {
-        self.analyze(request).await
-    }
 }
 
 // OpenAI API response types
 #[derive(Debug, Deserialize)]
 struct OpenAiResponse {
     choices: Vec<Choice>,
-    usage: Usage,
+    usage: Option<Usage>,
 }
 
 #[derive(Debug, Deserialize)]

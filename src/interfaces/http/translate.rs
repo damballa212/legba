@@ -47,6 +47,7 @@ pub async fn translate(
     Json(body): Json<TranslateRequest>,
 ) -> Result<(StatusCode, Json<TranslateResponse>), AppErrorResponse> {
     let text = body.text.trim().to_owned();
+    super::validate_text_length(&text)?;
     if text.is_empty() {
         return Err(AppErrorResponse(AppError::Validation(
             "text must not be empty".to_owned(),

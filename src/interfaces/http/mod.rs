@@ -1,9 +1,14 @@
+#[cfg(feature = "discord-admin")]
 pub mod agent;
+#[cfg(feature = "discord-admin")]
 pub mod ai;
+#[cfg(feature = "discord-admin")]
 pub mod audit;
 pub mod chat;
+#[cfg(feature = "discord-admin")]
 pub mod guilds;
 pub mod health;
+#[cfg(feature = "discord-admin")]
 pub mod plans;
 pub mod transcribe;
 pub mod transcribe_live;
@@ -93,6 +98,14 @@ impl<const AUDIT: bool> IntoResponse for AppErrorResponse<AUDIT> {
     }
 }
 
+/// Limit the cost of untrusted operator text separately from the JSON body cap.
+fn validate_text_length(text: &str) -> Result<(), AppErrorResponse> {
+    if text.len() > 16 * 1024 {
+        return Err(AppError::Validation("Text exceeds 16 KiB".into()).into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,7 +123,7 @@ mod tests {
                 "Invalid request.",
             ),
             (
-                audit::AppErrorResponse::from(invalid()).into_response(),
+                AppErrorResponse::<true>::from(invalid()).into_response(),
                 400,
                 "validation",
                 "Invalid request.",

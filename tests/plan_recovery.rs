@@ -1,3 +1,5 @@
+#![cfg(feature = "discord-admin")]
+
 mod common;
 use legba::core::plans::{
     ActionKind, ExecutionStepStatus, Plan, PlanStatus, PlannedAction, begin_action,
@@ -22,7 +24,9 @@ async fn a_restarted_worker_cannot_replay_an_interrupted_request() {
         transition(&db, &plan, next).await.unwrap();
         plan.status = next;
     }
+    assert!(transition(&db, &plan, PlanStatus::Applied).await.is_err());
     begin_action(&db, &plan, &action).await.unwrap();
+    assert!(transition(&db, &plan, PlanStatus::Applied).await.is_err());
     db.close().await;
     let db = common::test_pool().await;
     let recovered = load_plan(&db, plan.id).await.unwrap();
@@ -43,5 +47,31 @@ async fn a_restarted_worker_cannot_replay_an_interrupted_request() {
         transition(&db, &review, PlanStatus::Applying)
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn confirmation_requires_the_entire_previewed_plan() {
+    let db = common::test_pool().await;
+    let actions = ["first", "second"]
+        .into_iter()
+        .map(|name| {
+            PlannedAction::new(ActionKind::CreateCategory {
+                name: name.into(),
+                position: None,
+            })
+        })
+        .collect();
+    let mut plan = Plan::new("123", None).with_actions(actions);
+    save_plan(&db, &plan).await.unwrap();
+    transition(&db, &plan, PlanStatus::DryRun).await.unwrap();
+    plan.status = PlanStatus::DryRun;
+    plan.actions.truncate(1);
+    assert!(transition(&db, &plan, PlanStatus::Confirmed).await.is_err());
+    plan.actions.clear();
+    assert!(transition(&db, &plan, PlanStatus::Confirmed).await.is_err());
+    assert_eq!(
+        load_plan(&db, plan.id).await.unwrap().status,
+        PlanStatus::DryRun
     );
 }

@@ -7,10 +7,7 @@ use axum::{
 use crate::{
     app::AppState,
     interfaces::{
-        http::{
-            agent, ai, audit, chat, guilds, health::health, plans, transcribe, transcribe_live,
-            translate,
-        },
+        http::{chat, health::health, transcribe, transcribe_live, translate},
         telegram,
     },
 };
@@ -26,13 +23,16 @@ pub fn build_router(state: AppState) -> Router {
         .as_ref()
         .is_some_and(|token| !token.expose_secret().trim().is_empty())
     {
-        let mut protected = translation_routes().route_layer(axum::middleware::from_fn(bound_api));
-        if config.discord_admin_enabled && state.discord.is_some() {
-            protected = protected.merge(discord_admin_routes().route_layer(from_fn_with_state(
+        let protected = translation_routes().route_layer(axum::middleware::from_fn(bound_api));
+        #[cfg(feature = "discord-admin")]
+        let protected = if config.discord_admin_enabled && state.discord.is_some() {
+            protected.merge(discord_admin_routes().route_layer(from_fn_with_state(
                 state.clone(),
                 crate::core::auth::discord::require_owner,
-            )));
-        }
+            )))
+        } else {
+            protected
+        };
         router = router.merge(protected.route_layer(from_fn_with_state(
             state.clone(),
             crate::core::auth::require_admin_api_key,
@@ -41,7 +41,9 @@ pub fn build_router(state: AppState) -> Router {
     router.with_state(state)
 }
 
+#[cfg(feature = "discord-admin")]
 fn discord_admin_routes() -> Router<AppState> {
+    use crate::interfaces::http::{agent, ai, audit, guilds, plans};
     Router::new()
         .route(
             "/guilds/{guild_id}/structure",
@@ -121,6 +123,7 @@ mod tests {
     };
     use tower::ServiceExt;
 
+    #[cfg(feature = "discord-admin")]
     #[tokio::test]
     async fn api_auth_precedes_discord_path_extraction() {
         // Invalid UTF-8 would fail the Path extractor if the inner layer ran first.
@@ -134,6 +137,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
+    #[cfg(feature = "discord-admin")]
     #[tokio::test]
     async fn api_key_alone_cannot_access_admin_handlers() {
         let router = build_router(AppState::for_tests());

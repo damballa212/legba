@@ -13,12 +13,10 @@ use crate::{
         },
         ai::{AiAnalysisRequest, AiAnalysisResponse, AnalysisType, OpenAiClient},
         audit::{AuditLogQuery, AuditLogRepository, AuditLogResponse, PaginationInfo},
-        auth::discord::authorize_plan,
         errors::AppError,
         plans::{
             GenerationOptions, Plan, ValidationResult, generate_plan_from_audit,
-            generate_plan_from_prompt, prepare_plan_for_confirmation_with_structure, save_plan,
-            validate_plan,
+            generate_plan_from_prompt,
         },
         safety::{AuditReport, audit_guild_structure},
     },
@@ -176,25 +174,8 @@ async fn create_prompt_plan(
     prompt: &str,
     structure: &crate::core::discord::GuildStructure,
 ) -> Result<(Plan, ValidationResult), AppErrorResponse> {
-    let mut plan = generate_plan_from_prompt(prompt, structure, &state.config)
-        .await
-        .map_err(AppErrorResponse)?;
-    if plan.guild_id != structure.guild_id {
-        return Err(AppError::Unauthorized("Plan guild mismatch".into()).into());
-    }
-    let validation = validate_plan(&plan);
-    if validation.valid {
-        authorize_plan(state.discord_client()?, &plan).await?;
-        prepare_plan_for_confirmation_with_structure(&mut plan, structure);
-    }
-
-    let pool = state
-        .db
-        .as_ref()
-        .ok_or_else(|| AppErrorResponse(AppError::Config("database not configured".to_owned())))?;
-    save_plan(pool, &plan).await.map_err(AppErrorResponse)?;
-
-    Ok((plan, validation))
+    let plan = generate_plan_from_prompt(prompt, structure, &state.config).await?;
+    store_agent_plan(state, &structure.guild_id, structure, plan).await
 }
 
 async fn create_audit_plan(
@@ -211,20 +192,21 @@ async fn create_audit_plan(
     };
 
     let report = audit_guild_structure(structure);
-    let mut plan = generate_plan_from_audit(guild_id, &report, options, Some(structure));
-    if plan.guild_id != structure.guild_id {
-        return Err(AppError::Unauthorized("Plan guild mismatch".into()).into());
+    let plan = generate_plan_from_audit(guild_id, &report, options, Some(structure));
+    store_agent_plan(state, guild_id, structure, plan).await
+}
+
+async fn store_agent_plan(
+    state: &AppState,
+    guild_id: &str,
+    structure: &crate::core::discord::GuildStructure,
+    mut plan: Plan,
+) -> Result<(Plan, ValidationResult), AppErrorResponse> {
+    let validation =
+        super::plans::store_candidate(state, guild_id, &mut plan, Some(structure)).await?;
+    if !validation.valid {
+        return Err(AppError::Validation("No valid plan to preview".into()).into());
     }
-    let validation = validate_plan(&plan);
-    if validation.valid {
-        authorize_plan(state.discord_client()?, &plan).await?;
-        prepare_plan_for_confirmation_with_structure(&mut plan, structure);
-    }
-    let pool = state
-        .db
-        .as_ref()
-        .ok_or_else(|| AppErrorResponse(AppError::Config("database not configured".to_owned())))?;
-    save_plan(pool, &plan).await.map_err(AppErrorResponse)?;
     Ok((plan, validation))
 }
 
@@ -242,4 +224,55 @@ async fn load_logs(state: &AppState, guild_id: &str) -> Result<AuditLogResponse,
     .map_err(AppErrorResponse)?;
     let pagination = PaginationInfo::new(query.page, query.page_size, total_count);
     Ok(AuditLogResponse { logs, pagination })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{
+        discord::GuildStructure,
+        plans::{ActionKind, PlanStatus, PlannedAction},
+    };
+
+    #[tokio::test]
+    async fn invalid_agent_plans_stop_before_discord_or_storage() {
+        let mut state = AppState::for_tests();
+        state.discord = None;
+        state.db = None;
+        let structure = GuildStructure {
+            guild_id: "1".into(),
+            guild_name: "Test".into(),
+            owner_id: "2".into(),
+            bot_id: "3".into(),
+            roles: vec![],
+            channels: vec![],
+            categories: vec![],
+        };
+        assert!(matches!(
+            create_audit_plan(&state, "1", &structure, "aggressive").await,
+            Err(AppErrorResponse(AppError::Validation(_)))
+        ));
+        let actions = ["valid", ""]
+            .into_iter()
+            .map(|name| {
+                PlannedAction::new(ActionKind::CreateCategory {
+                    name: name.into(),
+                    position: None,
+                })
+            })
+            .collect();
+        let mut plan = Plan::new("1", None).with_actions(actions);
+        let Ok(validation) =
+            super::super::plans::store_candidate(&state, "1", &mut plan, Some(&structure)).await
+        else {
+            panic!("Invalid actions must be reported before authorization");
+        };
+        assert!(!validation.valid);
+        assert_eq!(plan.status, PlanStatus::Draft);
+        assert!(plan.actions.iter().all(|a| a.dry_run_note.is_none()));
+        assert!(matches!(
+            store_agent_plan(&state, "1", &structure, plan).await,
+            Err(AppErrorResponse(AppError::Validation(_)))
+        ));
+    }
 }

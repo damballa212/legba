@@ -6,64 +6,23 @@ pub mod commands;
 pub mod message_handler;
 pub mod permissions;
 
-use std::{
-    collections::{HashSet, VecDeque},
-    sync::{Arc, RwLock},
-};
+use std::sync::{Arc, RwLock};
 
-use tokio::sync::Mutex as AsyncMutex;
 use tracing::{info, warn};
 use twilight_gateway::{Config, Event, EventTypeFlags, Intents, Shard, ShardId, StreamExt as _};
 use twilight_model::{
     gateway::payload::incoming::GuildCreate,
-    id::{
-        Id,
-        marker::{MessageMarker, UserMarker},
-    },
+    id::{Id, marker::UserMarker},
 };
 
 use crate::{app::AppState, core::errors::AppResult};
 use permissions::PermissionCache;
 
-/// How many recently-seen message IDs to remember for de-duplication.
-const DEDUP_CAPACITY: usize = 500;
-/// Shared, mutable state for the lifetime of the gateway connection: the bot's
-/// own user id (known only after `Ready`), the role/permission cache, message
-/// and message de-duplication. Kept separate from [`AppState`]
-/// because none of this is meaningful to the HTTP surface.
+/// Connection state. Only persistent delivery claims suppress duplicate messages.
 pub struct GatewayRuntime {
     pub state: AppState,
     pub permissions: PermissionCache,
     bot_user_id: RwLock<Option<Id<UserMarker>>>,
-    dedup: AsyncMutex<Dedup>,
-}
-
-struct Dedup {
-    order: VecDeque<Id<MessageMarker>>,
-    seen: HashSet<Id<MessageMarker>>,
-}
-
-impl Dedup {
-    fn new() -> Self {
-        Self {
-            order: VecDeque::new(),
-            seen: HashSet::new(),
-        }
-    }
-
-    /// Returns `true` the first time this message id is seen.
-    fn insert_if_new(&mut self, id: Id<MessageMarker>) -> bool {
-        if !self.seen.insert(id) {
-            return false;
-        }
-        self.order.push_back(id);
-        if self.order.len() > DEDUP_CAPACITY
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.seen.remove(&oldest);
-        }
-        true
-    }
 }
 
 impl GatewayRuntime {
@@ -72,17 +31,11 @@ impl GatewayRuntime {
             state,
             permissions: PermissionCache::new(),
             bot_user_id: RwLock::new(None),
-            dedup: AsyncMutex::new(Dedup::new()),
         }
     }
 
     pub fn bot_user_id(&self) -> Option<Id<UserMarker>> {
         *self.bot_user_id.read().expect("bot_user_id lock poisoned")
-    }
-
-    /// Returns `true` if this message id has not been processed yet.
-    async fn claim_message(&self, id: Id<MessageMarker>) -> bool {
-        self.dedup.lock().await.insert_if_new(id)
     }
 }
 
@@ -153,11 +106,9 @@ pub async fn run(state: AppState) -> AppResult<()> {
                         || msg.content.contains(&format!("<@!{id}>"))
                 }) {
                     Kind::Mention
-                } else if msg.attachments.iter().any(|a| {
-                    a.content_type
-                        .as_deref()
-                        .is_some_and(|t| t.starts_with("audio/"))
-                }) {
+                } else if message_handler::first_audio(&msg).is_some()
+                    && runtime.state.config.whisper_credentials().is_some()
+                {
                     Kind::Voice
                 } else {
                     Kind::Translation

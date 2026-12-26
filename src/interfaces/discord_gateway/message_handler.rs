@@ -18,6 +18,14 @@ use crate::{
     interfaces::discord_gateway::GatewayRuntime,
 };
 
+pub(super) fn first_audio(msg: &Message) -> Option<(&str, &str)> {
+    msg.attachments.iter().find_map(|attachment| {
+        let mime = attachment.content_type.as_deref()?;
+        mime.starts_with("audio/")
+            .then_some((attachment.url.as_str(), mime))
+    })
+}
+
 pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
     if msg.author.bot {
         return Ok(());
@@ -26,19 +34,11 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
         return Ok(()); // ignore DMs
     };
 
-    let is_voice_msg = msg.attachments.iter().any(|a| {
-        a.content_type
-            .as_deref()
-            .is_some_and(|ct| ct.starts_with("audio/"))
-    });
-
     let trimmed_content = msg.content.trim();
-    if !is_voice_msg && trimmed_content.is_empty() {
+    let cfg = &runtime.state.config;
+    let audio = first_audio(msg).filter(|_| cfg.whisper_credentials().is_some());
+    if audio.is_none() && trimmed_content.is_empty() {
         return Ok(());
-    }
-
-    if !runtime.claim_message(msg.id).await {
-        return Ok(()); // already processed (dedup)
     }
 
     let guild_id_str = guild_id.to_string();
@@ -67,23 +67,27 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
         if !claim.begin_send().await? {
             return Ok(());
         }
-        let reply = {
-            let cfg = &runtime.state.config;
-            match crate::core::preferences::command(
-                pool,
-                &channel,
-                &msg.author.id.to_string(),
-                is_admin,
-                cfg.history_enabled.then_some(cfg.retention_days),
-                rest.trim(),
-            )
-            .await
-            {
-                Some(reply) => reply,
-                None => {
-                    commands::dispatch(pool, is_admin, &guild_id_str, &channel_id_str, rest.trim())
-                        .await
-                }
+        let reply = match crate::core::preferences::command(
+            pool,
+            &channel,
+            &msg.author.id.to_string(),
+            is_admin,
+            cfg.history_enabled.then_some(cfg.retention_days),
+            rest.trim(),
+        )
+        .await
+        {
+            Some(reply) => reply,
+            None => {
+                commands::dispatch(
+                    pool,
+                    is_admin,
+                    &guild_id_str,
+                    &channel_id_str,
+                    rest.trim(),
+                    (&cfg.discord_default_lang_a, &cfg.discord_default_lang_b),
+                )
+                .await
             }
         };
 
@@ -97,23 +101,19 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
         && (trimmed_content.contains(&format!("<@{bot_id}>"))
             || trimmed_content.contains(&format!("<@!{bot_id}>")))
     {
-        handle_mention(runtime, msg, &channel_id_str, &guild_id_str).await;
-        return Ok(());
+        return handle_mention(runtime, msg, &channel_id_str, &guild_id_str).await;
     }
 
     let Some(pool) = runtime.state.db.as_ref() else {
         return Ok(());
     };
-    let Ok(Some(config)) = channel_config::get(pool, &channel_id_str, &guild_id_str).await else {
-        return Ok(()); // channel not configured, or lookup failed
-    };
-    if !config.translation_enabled {
+    let Some(config) = channel_config::get(pool, &channel_id_str, &guild_id_str)
+        .await
+        .inspect_err(|_| warn!("discord channel lookup failed"))?
+    else {
         return Ok(());
-    }
-
-    if !runtime.state.config.ai_enabled
-        || (is_voice_msg && runtime.state.config.whisper_credentials().is_none())
-    {
+    };
+    if !config.translation_enabled || !cfg.ai_enabled {
         return Ok(());
     }
     let key = crate::core::conversation::discord(&guild_id_str, &channel_id_str);
@@ -127,29 +127,78 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
         .clone()
         .unwrap_or_else(|| msg.author.name.clone());
 
-    if is_voice_msg {
-        handle_voice_message(
-            runtime,
-            msg,
-            &config,
-            &channel_id_str,
-            &display_name,
-            &claim,
-        )
-        .await;
+    let text = if trimmed_content.is_empty() {
+        None
     } else {
-        handle_text_message(
-            runtime,
+        let req = translation_request(
             msg,
             &config,
-            &channel_id_str,
             &display_name,
-            &claim,
+            msg.content.clone(),
+            TranslationSourceType::Text,
+        );
+        Some(service::translate(cfg, Some(pool), &req).await)
+    };
+    let speech = if let Some((url, mime)) = audio {
+        Some(
+            voice::transcribe_and_translate(
+                cfg,
+                Some(pool),
+                AudioInput::DiscordAttachment(url),
+                mime,
+                |text, source| translation_request(msg, &config, &display_name, text, source),
+            )
+            .await,
         )
-        .await;
-    }
+    } else {
+        None
+    };
 
+    // Release only when neither part produced a reply. A partial send is uncertain.
+    let (body, spoken) = translation_body(text, speech);
+    if body.is_empty() {
+        return claim.finish(false).await;
+    }
+    if send_written_reply(runtime, msg, &display_name, &body, &claim).await?
+        && let Some(result) = spoken
+        && cfg.discord_bot_token.is_some()
+        && cfg.tts_credentials().is_some()
+        && voice::post_discord_reply(cfg, &result, &channel_id_str, Some(&msg.id.to_string()))
+            .await
+            .is_err()
+    {
+        warn!("TTS voice reply failed");
+    }
     Ok(())
+}
+
+fn translation_body(
+    text: Option<AppResult<service::TranslationResult>>,
+    speech: Option<AppResult<(String, service::TranslationResult)>>,
+) -> (String, Option<service::TranslationResult>) {
+    let mut parts = Vec::new();
+    if let Some(result) = text {
+        match result {
+            Ok(r) if !r.translated.trim().is_empty() => {
+                parts.push(format!("{} {}", lang_flag(&r.target_lang), r.translated));
+            }
+            _ => warn!("discord text translation failed"),
+        }
+    }
+    let spoken = speech.and_then(|result| {
+        let Ok((transcript, r)) = result else {
+            warn!("discord voice translation failed");
+            return None;
+        };
+        parts.push(format!(
+            "🎙️ {} {transcript}\n\n{} {}",
+            lang_flag(&r.source_lang),
+            lang_flag(&r.target_lang),
+            r.translated
+        ));
+        Some(r)
+    });
+    (parts.join("\n\n"), spoken)
 }
 
 fn translation_request(
@@ -174,125 +223,34 @@ fn translation_request(
     }
 }
 
-async fn handle_text_message(
-    runtime: &GatewayRuntime,
-    msg: &Message,
-    config: &channel_config::ChannelConfig,
-    channel_id_str: &str,
-    display_name: &str,
-    claim: &crate::core::delivery::Claim,
-) {
-    let req = translation_request(
-        msg,
-        config,
-        display_name,
-        msg.content.clone(),
-        TranslationSourceType::Text,
-    );
-    let result =
-        match service::translate(&runtime.state.config, runtime.state.db.as_ref(), &req).await {
-            Ok(result) if !result.translated.is_empty() => result,
-            Ok(_) => {
-                let _ = claim.finish(false).await;
-                return;
-            }
-            Err(_) => {
-                let _ = claim.finish(false).await;
-                warn!(channel = channel_id_str, "discord text translation failed");
-                return;
-            }
-        };
-
-    // Reply to the source itself, even inside threads and nested replies.
-    let body = format!("{} {}", lang_flag(&result.target_lang), result.translated);
-    send_translation(runtime, msg, display_name, &body, claim).await;
-}
-
-async fn handle_voice_message(
-    runtime: &GatewayRuntime,
-    msg: &Message,
-    config: &channel_config::ChannelConfig,
-    channel_id_str: &str,
-    display_name: &str,
-    claim: &crate::core::delivery::Claim,
-) {
-    if !runtime.state.config.ai_enabled {
-        return;
-    }
-    let Some(attachment) = msg.attachments.iter().find(|a| {
-        a.content_type
-            .as_deref()
-            .is_some_and(|ct| ct.starts_with("audio/"))
-    }) else {
-        return;
-    };
-
-    let mime_type = attachment.content_type.as_deref().unwrap_or("audio/ogg");
-    let Ok((transcript, result)) = voice::transcribe_and_translate(
-        &runtime.state.config,
-        runtime.state.db.as_ref(),
-        AudioInput::DiscordAttachment(&attachment.url),
-        mime_type,
-        |text, source| translation_request(msg, config, display_name, text, source),
-    )
-    .await
-    else {
-        let _ = claim.finish(false).await;
-        warn!(channel = channel_id_str, "discord voice translation failed");
-        return;
-    };
-
-    let body = format!(
-        "🎙️ {} {transcript}\n\n{} {}",
-        lang_flag(&result.source_lang),
-        lang_flag(&result.target_lang),
-        result.translated
-    );
-    if !send_translation(runtime, msg, display_name, &body, claim).await {
-        return;
-    }
-
-    // Speech is optional and never replaces the transcript.
-    let config = &runtime.state.config;
-    if config.discord_bot_token.is_none() || config.tts_credentials().is_none() {
-        return;
-    }
-    if voice::post_discord_reply(config, &result, channel_id_str, Some(&msg.id.to_string()))
-        .await
-        .is_err()
-    {
-        warn!("TTS voice reply failed");
-    }
-}
-
 async fn handle_mention(
     runtime: &GatewayRuntime,
     msg: &Message,
     channel_id_str: &str,
     guild_id: &str,
-) {
+) -> AppResult<()> {
     let question = strip_mentions(&msg.content);
     if question.trim().is_empty() {
-        return;
+        return Ok(());
     }
 
     let Some(pool) = runtime.state.db.as_ref() else {
-        return;
+        return Ok(());
     };
     let key = crate::core::conversation::discord(guild_id, channel_id_str);
-    let Ok(Some((lang_a, lang_b, search))) = crate::core::preferences::mention_languages(
+    let Some((lang_a, lang_b, search)) = crate::core::preferences::mention_languages(
         pool,
         &key,
         Some((guild_id, channel_id_str)),
         None,
     )
     .await
+    .inspect_err(|_| warn!("discord mention settings lookup failed"))?
     else {
-        return;
+        return Ok(());
     };
-    let Ok(Some(claim)) = crate::core::delivery::claim(pool, &key, &msg.id.to_string()).await
-    else {
-        return;
+    let Some(claim) = crate::core::delivery::claim(pool, &key, &msg.id.to_string()).await? else {
+        return Ok(());
     };
     let response = match answer_with_search(
         &runtime.state.config,
@@ -305,9 +263,8 @@ async fn handle_mention(
     {
         Ok(response) => response,
         Err(_) => {
-            let _ = claim.finish(false).await;
             warn!("discord mention chat failed");
-            return;
+            return claim.finish(false).await;
         }
     };
 
@@ -316,58 +273,64 @@ async fn handle_mention(
         .global_name
         .clone()
         .unwrap_or_else(|| msg.author.name.clone());
-    let embed = mention_embed(&lang_a, &lang_b, &response, &display_name);
-    if !matches!(claim.begin_send().await, Ok(true)) {
-        return;
+    let embed = match mention_reply(&lang_a, &lang_b, &response, &display_name) {
+        MentionReply::Compact(embed) => embed,
+        MentionReply::Multipart(body) => {
+            send_written_reply(runtime, msg, &display_name, &body, &claim).await?;
+            return Ok(());
+        }
+    };
+    if !claim.begin_send().await? {
+        return Ok(());
     }
     let sent = send_embed(runtime, msg, embed).await.is_ok();
-    if claim.finish(sent).await.is_err() {
-        warn!("could not record mention delivery");
-    }
     if !sent {
         warn!(channel = channel_id_str, "failed to send mention reply");
     }
+    claim.finish(sent).await
 }
 
-/// Two-field embed matching RedBot's `_handle_mention`: a "❓ Question" field
-/// with the question in both languages, a "💬 Answer" field with the answer
-/// in both languages, and a footer crediting who asked.
-fn mention_embed(
+enum MentionReply {
+    Compact(serde_json::Value),
+    Multipart(String),
+}
+
+fn mention_reply(
     lang_a: &str,
     lang_b: &str,
     response: &crate::core::chat::ChatResponse,
     display_name: &str,
-) -> serde_json::Value {
+) -> MentionReply {
     let flag_a = lang_flag(lang_a);
     let flag_b = lang_flag(lang_b);
     let question_label = format!("❓ {} · {}", question_term(lang_a), question_term(lang_b));
     let answer_label = format!("💬 {} · {}", answer_term(lang_a), answer_term(lang_b));
 
-    // Two 511-unit lines plus a newline fit in one 1024-unit field.
-    let bilingual = |a: &str, b: &str| {
-        format!(
-            "{}\n{}",
-            limited(&format!("{flag_a} {a}"), 511),
-            limited(&format!("{flag_b} {b}"), 511)
-        )
-    };
+    let bilingual = |a: &str, b: &str| format!("{flag_a} {a}\n{flag_b} {b}");
+    let questions = bilingual(&response.question_a, &response.question_b);
+    let answers = bilingual(&response.answer_a, &response.answer_b);
+    if questions.encode_utf16().count() > 1024 || answers.encode_utf16().count() > 1024 {
+        return MentionReply::Multipart(format!(
+            "{answer_label}\n{answers}\n\n{question_label}\n{questions}"
+        ));
+    }
 
-    json!({
+    MentionReply::Compact(json!({
         "color": 0x5865F2,
         "fields": [
             {
                 "name": limited(&question_label, 256),
-                "value": bilingual(&response.question_a, &response.question_b),
+                "value": questions,
                 "inline": false,
             },
             {
                 "name": limited(&answer_label, 256),
-                "value": bilingual(&response.answer_a, &response.answer_b),
+                "value": answers,
                 "inline": false,
             },
         ],
         "footer": { "text": limited(&format!("🤖 IA · {display_name}"), 2048) },
-    })
+    }))
 }
 
 fn strip_mentions(content: &str) -> String {
@@ -437,28 +400,26 @@ async fn deliver_parts<F: Future<Output = AppResult<()>>>(
     Ok(())
 }
 
-async fn send_translation(
+async fn send_written_reply(
     runtime: &GatewayRuntime,
     msg: &Message,
     display_name: &str,
     body: &str,
     claim: &crate::core::delivery::Claim,
-) -> bool {
-    if !matches!(claim.begin_send().await, Ok(true)) {
-        return false;
+) -> AppResult<bool> {
+    if !claim.begin_send().await? {
+        return Ok(false);
     }
     let mut author = json!({ "name": limited(display_name, 256) });
     if let Some(icon) = avatar_url(&msg.author) {
         author["icon_url"] = json!(icon);
     }
     let result = deliver_parts(body, author, |embed| send_embed(runtime, msg, embed)).await;
-    if claim.finish(result.is_ok()).await.is_err() {
-        warn!("could not record delivery");
-    }
     if result.is_err() {
-        warn!(channel = %msg.channel_id, "failed to send translation reply");
+        warn!(channel = %msg.channel_id, "failed to send written reply");
     }
-    result.is_ok()
+    claim.finish(result.is_ok()).await?;
+    Ok(result.is_ok())
 }
 
 async fn send_embed(
@@ -506,6 +467,89 @@ use super::commands;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mixed_message() -> Message {
+        let attachment = |id: &str, mime: &str| {
+            json!({
+                "id": id, "filename": "sample", "content_type": mime, "size": 8,
+                "url": format!("https://example.invalid/{id}"),
+                "proxy_url": "https://example.invalid/proxy"
+            })
+        };
+        serde_json::from_value(json!({
+            "id": "100", "channel_id": "101", "guild_id": "102", "type": 0,
+            "author": {"id": "103", "username": "Test", "discriminator": "0001",
+                       "avatar": null, "bot": false},
+            "content": "caption", "timestamp": "2025-01-01T00:00:00.000000+00:00",
+            "edited_timestamp": null, "tts": false, "pinned": false,
+            "mention_everyone": false, "mentions": [], "mention_roles": [],
+            "embeds": [], "components": [], "attachments": [
+                attachment("1", "image/png"),
+                attachment("2", "audio/ogg"),
+                attachment("3", "audio/wav")
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn caption_without_stt_retries_lookup_on_redelivery() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        pool.close().await;
+        let mut state = crate::app::AppState::for_tests();
+        state.db = Some(pool);
+        state.config.ai_enabled = true;
+        assert!(state.config.whisper_credentials().is_none());
+        let runtime = GatewayRuntime::new(state);
+        let mut msg = mixed_message();
+        assert_eq!(
+            first_audio(&msg),
+            Some(("https://example.invalid/2", "audio/ogg"))
+        );
+        for _ in 0..2 {
+            assert!(handle(&runtime, &msg).await.is_err());
+        }
+        msg.content.clear();
+        assert!(handle(&runtime, &msg).await.is_ok());
+    }
+
+    fn translated(text: &str) -> service::TranslationResult {
+        service::TranslationResult {
+            translated: text.into(),
+            source_lang: "es".into(),
+            target_lang: "en".into(),
+            model_used: String::new(),
+            latency_ms: 0,
+        }
+    }
+
+    #[test]
+    fn mixed_reply_keeps_caption_first_and_speaks_only_the_audio_translation() {
+        let (body, spoken) = translation_body(
+            Some(Ok(translated("caption"))),
+            Some(Ok(("original".into(), translated("speech")))),
+        );
+        let lines: Vec<_> = body.split("\n\n").collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].ends_with("caption"));
+        assert!(lines[1].ends_with("original"));
+        assert!(lines[2].ends_with("speech"));
+        assert_eq!(spoken.unwrap().translated, "speech");
+    }
+
+    #[test]
+    fn missing_or_failed_audio_preserves_caption_and_skips_speech() {
+        for audio in [None, Some(Err(AppError::Discord("audio failed".into())))] {
+            let (body, spoken) = translation_body(Some(Ok(translated("caption"))), audio);
+            assert_eq!(body, format!("{} caption", lang_flag("en")));
+            assert!(spoken.is_none());
+        }
+        let (body, spoken) = translation_body(
+            Some(Ok(translated(" "))),
+            Some(Err(AppError::Discord("audio failed".into()))),
+        );
+        assert!(body.is_empty() && spoken.is_none());
+    }
 
     #[test]
     fn strips_only_user_mentions() {
@@ -572,7 +616,7 @@ mod tests {
 
     #[test]
     fn mention_fields_keep_both_languages_within_embed_limits() {
-        let long = "😀".repeat(3000);
+        let long = "😀".repeat(250);
         let response = crate::core::chat::ChatResponse {
             question_a: long.clone(),
             question_b: long.clone(),
@@ -580,7 +624,10 @@ mod tests {
             answer_b: long.clone(),
             model_used: String::new(),
         };
-        let embed = mention_embed("es", "ja", &response, &long);
+        let MentionReply::Compact(embed) = mention_reply("es", "ja", &response, &"😀".repeat(3000))
+        else {
+            panic!("expected compact reply")
+        };
         let mut total = embed["footer"]["text"]
             .as_str()
             .unwrap()
@@ -595,5 +642,39 @@ mod tests {
                 + field["name"].as_str().unwrap().encode_utf16().count();
         }
         assert!(total <= 6000);
+    }
+
+    #[tokio::test]
+    async fn long_mentions_keep_complete_answers_and_questions() {
+        let response = crate::core::chat::ChatResponse {
+            question_a: "first question".repeat(400),
+            question_b: "second question".repeat(400),
+            answer_a: "😀".repeat(3010),
+            answer_b: "second answer".repeat(200),
+            model_used: String::new(),
+        };
+        let MentionReply::Multipart(body) = mention_reply("es", "ja", &response, "Demo") else {
+            panic!("expected split reply")
+        };
+        let mut received = String::new();
+        deliver_parts(&body, json!({}), |embed| {
+            received.push_str(embed["description"].as_str().unwrap());
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(received, body);
+        for text in [
+            &response.answer_a,
+            &response.answer_b,
+            &response.question_a,
+            &response.question_b,
+        ] {
+            assert!(received.contains(text));
+        }
+        assert!(
+            received.find(&response.answer_b).unwrap()
+                < received.find(&response.question_a).unwrap()
+        );
     }
 }
