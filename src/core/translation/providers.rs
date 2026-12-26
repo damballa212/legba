@@ -62,8 +62,9 @@ impl<'a> Providers<'a> {
         &self,
         messages: &[Value],
         languages: [&str; 2],
+        effort: &'static str,
     ) -> Result<(Value, String), AppError> {
-        self.run(messages, Task::Chat, |raw| {
+        self.run(messages, Task::Chat(effort), |raw| {
             let invalid = || AppError::Discord("Invalid bilingual chat output".to_owned());
             let reply: Value = serde_json::from_str(&raw).map_err(|_| invalid())?;
             if languages
@@ -122,6 +123,7 @@ impl<'a> Providers<'a> {
                 );
                 let attempt = match task {
                     Task::Translation(_) if index > 0 => Task::Translation("low"),
+                    Task::Chat(_) if index > 0 => Task::Chat("low"),
                     _ => task,
                 };
                 match request(*slot, target.0, protocol, messages, attempt)
@@ -189,6 +191,7 @@ fn is_reasoning_model(model: &str) -> bool {
 
 fn reasoning_effort(model: &str, task: Task) -> &'static str {
     match task {
+        Task::Translation("medium") | Task::Chat("medium") => "medium",
         Task::Translation("none") if !requires_reasoning(model) => "none",
         _ => "low",
     }
@@ -280,7 +283,7 @@ pub async fn call_model(
         base_url,
         api_key,
     }])
-    .run(messages, Task::Chat, Ok)
+    .run(messages, Task::Chat("low"), Ok)
     .await
     .map(|(raw, _)| raw)
 }
@@ -294,7 +297,7 @@ fn invalid_endpoint() -> AppError {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Task {
-    Chat,
+    Chat(&'static str),
     Translation(&'static str),
 }
 

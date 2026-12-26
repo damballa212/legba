@@ -131,11 +131,12 @@ fn success(content: &str) -> ResponseTemplate {
 #[tokio::test]
 async fn gpt_six_uses_supported_reasoning_without_sampling_parameters() {
     let server = isolated_server().await;
-    for (model, effort) in [
-        ("gpt-6.3-astra", "low"),
-        ("gpt-6.2-sol", "low"),
-        ("gpt-6-luna", "none"),
-        ("openai/gpt-6.3-astra", "low"),
+    for (model, requested, effort) in [
+        ("gpt-6.3-astra", "none", "low"),
+        ("gpt-6.2-sol", "none", "low"),
+        ("gpt-6.2-sol", "medium", "medium"),
+        ("gpt-6-luna", "none", "none"),
+        ("openai/gpt-6.3-astra", "none", "low"),
     ] {
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
@@ -156,7 +157,7 @@ async fn gpt_six_uses_supported_reasoning_without_sampling_parameters() {
             ("AI_BASE_URL", &server.uri()),
             ("OPENAI_API_KEY", "fixture"),
             ("TRANSLATION_MODEL", model),
-            ("TRANSLATION_REASONING_EFFORT", "none"),
+            ("TRANSLATION_REASONING_EFFORT", requested),
         ]);
         let req = TranslationRequest {
             text: "Hello".into(),
@@ -179,6 +180,33 @@ async fn gpt_six_uses_supported_reasoning_without_sampling_parameters() {
             model
         );
     }
+}
+
+#[tokio::test]
+async fn medium_is_sent_for_primary_bilingual_answers() {
+    let server = isolated_server().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(body_partial_json(
+            json!({"model":"gpt-6.2-sol","reasoning_effort":"medium"}),
+        ))
+        .respond_with(success(r#"{"es":"hola","en":"hello"}"#))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cfg = config(&[
+        ("AI_BASE_URL", &server.uri()),
+        ("OPENAI_API_KEY", "fixture"),
+        ("TRANSLATION_MODEL", "gpt-6.2-sol"),
+        ("TRANSLATION_REASONING_EFFORT", "medium"),
+    ]);
+    assert_eq!(
+        answer_bilingual(&cfg, "hello", "es", "en")
+            .await
+            .unwrap()
+            .model_used,
+        "gpt-6.2-sol"
+    );
 }
 
 #[tokio::test]

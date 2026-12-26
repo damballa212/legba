@@ -49,6 +49,8 @@ For an external database with only Docker installed, run `docker build -t quip-l
 
 OpenAI shortcuts include GPT-6.3 Astra and GPT-6.2 Sol. These models require at least low reasoning effort. Quip uses low even if the saved preference is off. See [OpenAI reasoning settings](https://developers.openai.com/api/docs/guides/reasoning). For recorded voice notes choose [GPT-Transcribe](https://developers.openai.com/api/docs/guides/speech-to-text) under **Voz y búsqueda**. Audio and text providers are configured independently. Changing the audio destination can change costs and data sharing.
 
+Choose **Medio** (`TRANSLATION_REASONING_EFFORT=medium`) to use medium reasoning for both primary translations and bilingual answers. Backups continue to use low effort. With reasoning disabled, bilingual answers retain low effort.
+
 The Discord and Telegram marks are from [Simple Icons](https://simpleicons.org/). The panel embeds them locally.
 
 For native diagnostics and terminal invitations, use the appropriate commands below. `doctor` validates settings locally. `--online` checks configured bot identities. `--provider` checks the model catalog. A bare `invite` without `--link` produces only the private code.

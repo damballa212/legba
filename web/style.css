@@ -168,7 +168,7 @@ select option{background:var(--field)}
 .fields label,.fieldbox,.line label{font-size:14px;font-weight:540}
 .fields input:not([type=checkbox]),.desk select:not(.lang select),.add input,.modal input,.catalog input{
     width:100%;min-width:0;border:1px solid var(--border);border-radius:6px;
-    background:var(--field);font-size:16px;font-weight:440;padding:12px 14px;margin-top:9px;
+    background-color:var(--field);font-size:16px;font-weight:440;padding:12px 14px;margin-top:9px;
 }
 .desk .line select:not(.lang select){width:min(55%,240px);margin:0}
 .desk select:not(.lang select){font-weight:530}

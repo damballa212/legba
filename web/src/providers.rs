@@ -254,7 +254,7 @@ fn editor(
         {move||{
             let id=selected.get();
             (primary && id.contains("gpt-6") && (id.contains("-astra") || id.contains("-sol"))).then(||view!{
-                <p>"Este modelo requiere razonamiento. Quip usará Bajo incluso si está desactivado."</p>
+                <p>"Este modelo requiere razonamiento. Si está desactivado, Quip usará Bajo."</p>
             })
         }}
         <div class="credential">{fields(cfg,&keys[2..])}</div>
@@ -389,7 +389,8 @@ pub fn page(p: Panel, cfg: &Value, tab: RwSignal<usize>) -> impl IntoView + use<
             <section hidden=move||tab.get()!=0>
                 {editor(p,cfg,"primary",PRIMARY)}
                 <div class="line"><label>"Razonamiento"<select name="TRANSLATION_REASONING_EFFORT">
-                    <option value="low" selected=cfg["TRANSLATION_REASONING_EFFORT"]!="none">"Bajo"</option>
+                    <option value="low" selected=cfg["TRANSLATION_REASONING_EFFORT"].is_null()||cfg["TRANSLATION_REASONING_EFFORT"]=="low">"Bajo"</option>
+                    <option value="medium" selected=cfg["TRANSLATION_REASONING_EFFORT"]=="medium">"Medio"</option>
                     <option value="none" selected=cfg["TRANSLATION_REASONING_EFFORT"]=="none">"Desactivado"</option>
                 </select></label></div>
                 <label class="inline enable"><input type="checkbox" name="ai" checked=enabled/>"Activar traducciones y respuestas"</label>
