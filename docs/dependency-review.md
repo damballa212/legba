@@ -9,13 +9,13 @@ On 2026-12-25, cargo-audit 0.23.0 with the RustSec database dated 2026-12-24 rep
 | x86_64-pc-windows-msvc | 14 | 0 |
 | aarch64-apple-darwin | 14 | 0 |
 
-Run `cargo audit` for the full lockfile and `cargo tree --locked --target TARGET -e normal,build,dev` for each target.
+Run `cargo audit` for the full lockfile and `cargo tree --locked --target TARGET -e normal,build,dev` for each target. The [verification script](../verify.sh) invokes [the audit policy](../scripts/audit.sh). The four target checks inspect dependency resolution. They do not build or run all four targets.
 
 ## Temporary exceptions
 
 The lockfile retains [libsqlite3-sys](https://rustsec.org/advisories/RUSTSEC-2026-0459.html) and [rsa](https://rustsec.org/advisories/RUSTSEC-2023-0071.html). Neither appears in the active trees above. These exceptions apply only while the packages are inactive.
 
-Owner @damballa212. Recheck by 2027-01-25, and immediately on SQLx feature, supported target or dependency changes. Remove each exception once its package leaves the lockfile or the advisory is resolved.
+Owner @damballa212. Recheck by 2027-01-25, and immediately on SQLx feature, supported target or dependency changes. Remove each exception once its package leaves the lockfile or the advisory is resolved. Starting on 2027-01-26 UTC the script passes neither exception to cargo-audit. Before then it fails if either package appears in any checked tree.
 
 ## Panel
 

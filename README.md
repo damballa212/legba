@@ -1,132 +1,90 @@
 # Quip
 
-[Discord setup](docs/discord.md) · [Telegram setup](docs/telegram-implementation.md) · [Operations](docs/deployment.md) · [HTTP reference](docs/http.md) · [Synthetic demo](docs/demo.md) · [Beta notes](docs/beta.md) · [Contributing](CONTRIBUTING.md)
+**Self-hosted translation for Telegram groups and Discord channels.** Quip replies in the other language and leaves the original message in place. Each conversation has its own language pair, voice settings and memory. A Spanish-language web panel manages both platforms.
 
-**Beta candidate.** The guides below describe this checkout. Use the same revision for source, migrations and examples. The [beta notes](docs/beta.md) cover risks and recovery.
+[Get started](#quickstart) · [Telegram](docs/telegram-implementation.md) · [Discord](docs/discord.md) · [Provider guide](docs/providers.md) · [Troubleshooting](docs/troubleshooting.md) · [All documentation](docs/README.md)
 
-Quip helps people who speak different languages follow the same conversation in Discord and Telegram. It translates eligible messages automatically using a language pair saved in PostgreSQL.
+**Beta candidate** · [CI on main](https://github.com/damballa212/legba/actions/workflows/verify.yml?query=branch%3Amain) · [Known limits and upgrade notes](docs/beta.md) · [MIT](LICENSE)
+
+> **Upgrading?** [Back up the database and operator directory first](docs/deployment.md#rehearse-backup-and-restore). The first startup can purge records older than the retention limit, which defaults to seven days. Installations from before private linking need fresh authorization.
 
 ![Quip dashboard in Spanish showing the language pair, voice settings and local preview for a synthetic conversation](docs/panel.png)
 
-*The [private panel](docs/setup.md) in a local test with synthetic chats and example translations.*
+*A local build with synthetic conversations. The preview uses built-in examples and consumes no provider credits.*
 
-- **Discord** translates in enabled server channels. Quip replies to the source message with one or more embeds and keeps the original.
-- **Telegram** replies to messages in linked chats and keeps the originals. Each chat uses one language pair. See the [Telegram guide](docs/telegram-implementation.md).
-- **Optional features** include voice transcription, synthesized speech, bilingual answers to bot mentions and web search for those answers. Availability depends on the configured providers.
+## What happens in a chat
 
-**Before upgrading**, verify a database backup and set your retention period. On startup Quip can delete legacy conversation records older than seven days by default.
+| Someone sends | Quip replies | Required |
+| --- | --- | --- |
+| “¿Jugamos mañana?” in a Spanish–English chat | “Shall we play tomorrow?” under the original | Active pair and text provider |
+| A voice note | A written translation and the transcript | Transcription service and chat opt-in |
+| A voice note with spoken replies enabled | The written reply first, then an optional audio translation | Transcription, synthesis and platform permissions |
+| A question mentioning the bot | The question and answer in both languages | Active pair, assistant and mention replies |
 
-**Translation history is off by default.** Quip still sends content to configured providers and records translation metadata. Review [data sharing, retention and rollback](docs/privacy.md) before enabling AI or upgrading an existing database.
+The bot uses outbound Telegram polling and Discord Gateway connections. A standard installation needs no public domain, incoming webhook or list of administrator IDs. You can run either platform alone or both together.
 
-Quip uses outgoing connections to both platforms. The standard installation needs no public domain, inbound port, webhook or admin ID list.
+Quip stores settings in PostgreSQL. **History starts off**, but translation still sends content to providers and records local metadata. Tell participants what leaves the chat before enabling a feature. See [privacy and retention](docs/privacy.md).
 
 ## Quickstart
 
-Quip includes a private Spanish-language dashboard built with Leptos, WebAssembly and Axum. The Rust binary serves the UI without a separate web server, Node.js or Python. **[Read the upgrade notes](docs/deployment.md#upgrading-from-older-builds) before connecting an existing database.**
-
-For a fresh local database, use Bash, stable Rust with Cargo and local Docker Compose with BuildKit. The first build takes several minutes.
+For a fresh local installation, use Git, Bash, stable Rust with Cargo, and a local Docker Engine with Compose and BuildKit. The launcher builds a Rust CLI on the host. Docker builds the Leptos panel and includes PostgreSQL 17 and FFmpeg. Allow several minutes for the first build.
 
 ```sh
+git clone https://github.com/damballa212/legba.git
+cd legba
 ./quip docker
 ```
 
-Open **http://127.0.0.1:8787**. Enter the one-time code from your private terminal and create a password. In **Conexiones** add a bot token. Check its connection in **Chats** even before linking a group. Under **Proveedores → Principal**, choose OpenAI, OpenRouter or a trusted compatible service, select a model, add its key and enable translation. Set spending limits with the provider. The preview uses built-in examples and works without credentials.
+1. Open **[127.0.0.1:8787](http://127.0.0.1:8787)**. Use the one-time terminal code within ten minutes and create an operator password. Keep this listener private.
+2. Under **Conexiones**, enter a [Telegram bot token](docs/telegram-implementation.md#setup) or [Discord bot token](docs/discord.md#setup). Save and reconnect. **Conectado** means the bot is online. A new installation still has zero authorized chats.
+3. In **Proveedores → Principal**, choose the service, model and key. Enable translations and save. Set a spending limit with the provider. [Check the saved route](docs/providers.md#choosing-a-model) before using real messages.
+4. In **Chats → Vincular chat**, create a single-use invitation. It expires after 15 minutes. Give it privately to an administrator of the destination.
+5. **Telegram** administrators open the link and choose the group, or use `/setup CODE` if the bot is already there. **Discord** administrators install the bot and use `/setup code:CODE` inside the target channel.
+6. Choose two different [languages](docs/language-matrix.md), confirm activation and click **Actualizar**. In an approved test chat, check `!quip translation status` and send one short sentence. An actual translation may incur charges.
 
-Already have PostgreSQL? Follow the [native build steps](docs/setup.md#native-panel), then run `./quip setup`. Use one installation path per instance. Keep the panel private.
+Stop the managed stack with `./quip stop`. Run `./quip docker` again to reuse its data. See [operator storage](docs/setup.md#credentials-and-lifecycle) before moving machines.
 
-| Platform | Choose **Chats → Vincular chat** |
-| --- | --- |
-| [Telegram](docs/telegram-implementation.md) | Open the group link as an administrator. Review group privacy before translating ordinary messages. |
-| [Discord](docs/discord.md) | Enable Message Content Intent, install the bot and use `/setup code:…` in the target channel as a server admin. |
+**Other starting points**
 
-**Select two languages and confirm.** For Spanish and English, “¿Jugamos mañana?” might receive “Shall we play tomorrow?” in the same conversation. Both messages stay visible. This example is synthetic.
+- Already have PostgreSQL? Prepare the [native Wasm toolchain](docs/setup.md#native-panel), run `./quip setup` and enter the database URL in the panel.
+- Only have Docker? Use the [standalone image with external PostgreSQL](docs/setup.md#standalone-container).
+- Want a trial without credentials or a running service? Run the [offline demo](docs/demo.md).
 
 ## Configuration
 
-Open `/setup` again to change languages, pause, manage voice, provider selection, history, retention, tone and assistant settings, or unlink. Administrators come from the platform. Changes apply to subsequent work without restarting. New installations are private. Invitations expire after 15 minutes and work once.
+The operator chooses the services and credentials. A platform administrator controls each authorized conversation through `/setup`. The panel also offers per-chat controls. Chat changes take effect on subsequent work. Saving service settings reconnects the worker and can interrupt queued jobs.
 
-See the [operator guide](docs/setup.md) for panel access, credential migration, diagnostics, public enrollment, native Rust, existing databases, optional services and shutdown.
+| Task | Where to go |
+| --- | --- |
+| Connect bots, invite groups, recover panel access | [Operator guide](docs/setup.md) |
+| Choose a model, change reasoning or check inheritance | [Provider routing and settings](docs/providers.md) |
+| Preserve context, shorten retention or erase records | [Privacy guide](docs/privacy.md) |
+| Configure a direct worker or keep only the HTTP API | [Service configuration](docs/providers.md#direct-worker-settings) and [HTTP contracts](docs/http.md) |
+| Upgrade, monitor or roll back | [Deployment](docs/deployment.md) and [delivery recovery](docs/delivery.md) |
 
 ### Advanced service settings
 
-For direct deployments, [AppConfig](src/core/config.rs) also accepts process environment variables. See the [reference template](.env.example). Service credentials and startup options require a restart.
+The panel reads its saved overrides and supported process settings. It skips dotenv. For an environment-managed worker, see [`.env.example`](.env.example). The template contains placeholders and enables no bots or AI. Never commit filled-in values.
 
-| Feature | Settings |
-| --- | --- |
-| Translation and bilingual answers | Set `AI_ENABLED=true`. Set `AI_BASE_URL`, `AI_MODEL` and `OPENAI_API_KEY` together. The default endpoint is OpenRouter. Use a key issued for the selected endpoint. |
-| Translation and chat overrides | `TRANSLATION_BASE_URL`, `TRANSLATION_MODEL` and `TRANSLATION_API_KEY` override the shared settings. |
-| Primary translation reasoning | `TRANSLATION_REASONING_EFFORT` accepts `low` (default) or `none` for compatible reasoning models. Fallbacks and assistant answers keep `low`. |
-| Optional retries | Set `TRANSLATION_FALLBACK_MODEL` or `TRANSLATION_FALLBACK2_MODEL` with the corresponding `_BASE_URL` and `_API_KEY`. Both URLs default to `AI_BASE_URL`. Leave models unset to disable retries through other providers. |
-| Voice | See [voice requirements](#voice-requirements) for transcription and optional speech synthesis. |
-| Web search | Set `TAVILY_API_KEY` and opt in per channel or chat to send mention questions to Tavily. |
-| Translation history | Off per link until enabled from `/setup`. `HISTORY_ENABLED` controls the HTTP default. `RETENTION_DAYS=7` caps retention by default. The [retention sweep](docs/privacy.md#retention-and-purge) also runs with history off. |
-| Telegram | Configure [polling and chat access](docs/telegram-implementation.md#setup) independently of the Discord Gateway. |
-
-Blank provider settings use defaults. Keys can be inherited only within the same origin (scheme, host and effective port). Set a dedicated key for each different origin. Check [provider routing](docs/privacy.md#provider-routing) before sharing any content.
-
-Enable the translation API under `/guilds` with `API_ADMIN_TOKEN` via a bearer token or `X-API-Key`. Keep the API private. See the [route inventory and request examples](docs/http.md).
+`TRANSLATION_MODEL` overrides `AI_MODEL` for both translations and bilingual answers. The heading in **Proveedores** shows the resolved primary model. Per-chat routing and fallbacks can still select another one. `TRANSLATION_REASONING_EFFORT` accepts `low`, `medium` or `none` where supported. [Reasoning and fallback rules](docs/providers.md#reasoning-and-retries) explain what is sent.
 
 ### Platform modes and upgrades
 
-| Mode | Required beyond PostgreSQL |
-| --- | --- |
-| Discord | `DISCORD_BOT_TOKEN`. The gateway starts by default when a token is present. |
-| Telegram | `TELEGRAM_BOT_TOKEN` enables polling. Set `TELEGRAM_WEBHOOK_SECRET` only for a legacy webhook. |
-| Both | Both sets of settings. Each platform keeps separate conversations. |
-| HTTP only | Leave bot tokens empty. Set `API_ADMIN_TOKEN` for authenticated translation and chat. |
-
-Enable AI and configure a text provider to translate in any mode. Set boolean switches to `true` or `false` or omit them. Blank optional credentials count as absent. Startup checks the bind address and port, required platform credentials and primary translation endpoint and key when AI is enabled. With AI enabled, each configured fallback model or voice URL also needs a valid endpoint and matching credentials at startup. Quip cannot verify account access, model support or remaining credit locally. Health alone does not check delivery.
-
-`APP_HOST` defaults to `127.0.0.1`. Review any deployment that relies on a different bind address. `APP_PORT` takes precedence over `PORT` and defaults to 8080. Set `RUST_LOG` to control logging. The default log level is `info`. The panel requires an explicit model when enabling AI. Existing direct worker installations that omit both model settings retain the legacy `openai/gpt-4o-mini` fallback.
-
-On upgrade, retain the existing database and check [retention and rollback](docs/privacy.md#rollback) before starting. Keep the old token names. Set explicit voice URLs to keep using voice. The old unused transcription fallback setting has no effect. Text providers share an HTTP pool with a 15-second deadline across distinct model attempts. Missing or malformed JSON can advance to the next configured fallback.
-
-Upgrading from a build with server management? See the [migration notes](docs/deployment.md#upgrading-from-older-builds). The private translation API keeps its existing token name and never publishes to Discord.
+Run one consumer per bot token. Linked Discord channels and Telegram chats are independent. A saved language pair alone grants no access. After migrating an older bot, check **each** link, pair, voice switch and history setting using the [upgrade checklist](docs/deployment.md#upgrading-from-older-builds).
 
 ## Voice requirements
 
-Enable transcription and optional speech under `/setup` → **Voz** for each link. Enable text translation and make `ffmpeg` available on the process PATH, even for transcription alone. Quip accepts up to **10 MiB and 300 seconds** per input. It decodes Ogg/Opus, WebM, WAV, MP3, FLAC or MP4/M4A audio to mono 16 kHz WAV. Discord downloads require HTTPS attachment URLs under `/attachments/` on `cdn.discordapp.com` or `media.discordapp.net`.
+For written translations of voice notes, configure **Proveedores → Voz y búsqueda → Transcripción**, then enable **Chats → General → Transcribir notas de voz**. Leave **Respuestas de voz** off for text-only output. **Guardar historial** is independent and lives in **Privacidad**.
 
-- Transcription requires an endpoint supporting `/audio/transcriptions`. Choose **Proveedores → Voz y búsqueda → GPT-Transcribe** for OpenAI file transcription. For other providers set their `WHISPER_BASE_URL`, `WHISPER_API_KEY` and `WHISPER_MODEL`. Existing workers without a model override keep the legacy `whisper-1` default.
-- Synthesized replies require `/audio/speech` with PCM output and Ogg/Opus encoding. Configure `TTS_BASE_URL`, `TTS_API_KEY` and `TTS_MODEL` (default `tts-1`). Each service needs its own explicit base URL to opt in. It can reuse the translation key only on the same origin. Leave both URLs empty to disable voice.
-- Choose a default provider voice with `TTS_VOICE`. Per-language overrides such as `TTS_VOICES=ja=nova,ru=onyx` take priority. Without either override Quip uses the built-in selection.
-- Discord and Telegram send the transcript and translation as text before attempting speech. Failed synthesis leaves that text in place.
+Native installations need FFmpeg. Inputs are limited to 10 MiB and 300 seconds. See [voice setup and formats](docs/providers.md#voice-notes) for GPT-Transcribe, compatible endpoints, speech synthesis and key rotation.
 
 ## Discord commands
 
-Use `!quip help` for English or `!quip ayuda` for Spanish on either platform. Existing `!aiadmin` commands remain supported.
-
-Set a valid `DISCORD_BOT_TOKEN`, enable **Message Content Intent** in the Discord Developer Portal and set `DISCORD_GATEWAY_ENABLED=true` (the default). Enable the text provider above for translation.
-
-Grant View Channel, Read Message History, Send Messages and Embed Links where needed. Allow Send Messages in Threads for threads and Attach Files and Send Voice Messages for voice replies. Translation needs neither Manage Messages nor Administrator on the bot. Server owners and members with Administrator can change settings.
-
-The Gateway ignores bots and direct messages. The [work queue](docs/work.md) limits outstanding jobs per conversation, sender and community. Review [delivery recovery](docs/delivery.md) and [local measurements](docs/performance.md). Long translations split into embed descriptions of up to 4,096 UTF-16 units. Mention answers require active translation and assistant opt-in.
-
-| Command | Effect | Who can use it |
-| --- | --- | --- |
-| `!quip translation activate es ja` | Enable Spanish and Japanese in this channel. Both codes are required. | Server admins |
-| `!quip translation status` | Show status. Saved languages are displayed while enabled. | Server members |
-| `!quip translation deactivate` | Disable translation in this channel. | Server admins |
-
-Run commands in the channel you want to inspect or change. A leading channel mention may confirm the current channel. Quip rejects mentions of other channels. To add Russian as an extra language, use `!quip translation activate es ja ru`.
-
-Spanish aliases are `traduccion` or `traducción` with `activar`, `estado` or `desactivar`. The translation command uses the language of the command root for its replies.
+Use `/setup` for the settings menu. In a linked channel, `!quip translation status` shows the state. Server administrators can use `!quip translation activate es ja ru` for Spanish ↔ Japanese with Russian as an extra source into Spanish. Telegram accepts exactly two languages. See the [command reference](docs/commands.md).
 
 ## Conversation preferences
 
-New conversations use neutral tone. See [profiles and glossary](docs/profiles.md) for regional settings and upgrade behavior, and the [language matrix](docs/language-matrix.md) for the ten languages and direction rules. The first two languages must be distinct. Extra languages translate into the first language.
-
-The commands below target the current Discord channel, Telegram chat or [forum topic](docs/telegram-implementation.md#scope-and-limits). Each user controls their own language hint. Only administrators can change shared settings.
-
-| Command | Effect |
-| --- | --- |
-| `!quip language` or `!quip idioma` | Inspect your saved language when history is enabled. |
-| `!quip language fr` | Set or correct your language hint while history is enabled. It expires with the speaker record. |
-| `!quip language forget` or `!quip idioma olvidar` | Delete your hint even when history is off. Future messages can re-establish it if history is enabled. |
-| `!quip mentions on` and `!quip assistant on` | Enable both switches to answer mentions. Both default to off. |
-| `!quip search on` | Allow the assistant to submit questions to Tavily when a search key is present. Off by default. |
-
-Use `off` to disable a switch or `status` to inspect the switches. Spanish alternatives are `menciones`, `asistente`, `buscar` with `activar`, `desactivar` or `estado`. A search failure permits a reply without web context. The authenticated HTTP chat endpoint answers directly without search.
+`!quip help` and `!quip ayuda` list common actions. Personal language hints, [tone and glossary](docs/profiles.md), mentions and web search have separate controls. Telegram forum topics can have their own context. [Check which settings are shared](docs/telegram-implementation.md#scope-and-limits).
 
 ## Legba compatibility
 
@@ -142,11 +100,9 @@ Quip is the product name. See the [name review](docs/identity.md) before distrib
 
 ## Verification
 
-Use stable Rust with rustfmt and Clippy, [WebAssembly build tools](docs/setup.md#native-panel), Python 3.10+ for repository checks, cargo-audit 0.23.0, FFmpeg with libopus and an empty **disposable** PostgreSQL database. Supply `TEST_DATABASE_URL` in the shell. Tests run migrations and write sample data. They never fall back to the application's `DATABASE_URL`.
+[Contributing](CONTRIBUTING.md) covers the locked builds, Wasm tools, tests and PR checklist. Run `./verify.sh` with `TEST_DATABASE_URL` set to a disposable PostgreSQL database. Tests write and purge data. CI runs the same checks on pull requests and pushes to `main`. Live provider tests are opt-in.
 
-Run [`./verify.sh`](./verify.sh) for formatting, compilation, strict Clippy, PR and documentation tests, the Rust suite and [dependency review](docs/dependency-review.md). CI uses the same script with an ephemeral PostgreSQL 17 service. The three live provider tests remain opt-in and require dedicated credentials.
-
-Link a [roadmap](https://github.com/damballa212/legba/issues/1) task or another [tracked issue](CONTRIBUTING.md) and include the completed [checklist](.github/PULL_REQUEST_TEMPLATE.md). List additional task IDs in the description. The checklist job checks structure and completion. Reviewers verify the evidence.
+[Report a security concern privately](SECURITY.md) · [Roadmap and release criteria](https://github.com/damballa212/legba/issues/1)
 
 ## License
 

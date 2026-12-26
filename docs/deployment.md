@@ -10,11 +10,37 @@ Start with the [operator guide](setup.md). Use the same revision for the executa
 4. Start one consumer per platform to preserve [queue ordering](work.md). Use a supervisor that records exit status and limits restart attempts. Keep request bodies, tokens and provider URLs with credentials out of logs. Monitor failures, HTTP 429 responses and delayed deliveries.
 5. Confirm `GET /health` returns `{"status":"ok","service":"legba"}`. Check enabled integrations separately in an approved test conversation. Verify a translation, pause and resume translation, then check any enabled voice or assistant features. Stop on missing replies or unexpected data sharing.
 
+## What to preserve
+
+| Installation | Configuration and data |
+| --- | --- |
+| Native panel | Entire [operator directory](setup.md#credentials-and-lifecycle) including owner, encrypted settings and matching key, plus the external database |
+| Managed Compose | Host operator directory for the generated database password, `operator-data` for the container's settings and identity, and a consistent backup of the database on `postgres-data` |
+| Standalone container | Mounted operator volume, such as `quip-operator`, and the external database |
+| Direct worker | Protected process configuration and database. The worker can run without a panel. |
+
+Store recovery material outside the source checkout. Check the selected Compose project and volume identities before replacing a container. A fresh volume can look like an unconfigured installation. Never reset a password or initialize a new database just because the chat list is empty.
+
+## Access and health
+
+For a remote panel that listens on the host's loopback interface, a private SSH tunnel can preserve the expected local Host and Origin. With an authorized account and forwarding enabled, run this on the client and keep the terminal open.
+
+```sh
+ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 user@host
+```
+
+Open `http://127.0.0.1:8787` on the client. Keep the panel, private API and database off public listeners. A custom reverse proxy must enforce its own access and origin restrictions. Review the [listener contracts](http.md) before changing network boundaries.
+
+The Compose health check probes panel enrollment state. Check worker liveness separately. After reconnecting, wait for current platform status and verify the target link, activation and selected route. See [troubleshooting](troubleshooting.md) for read-only checks.
+
 ## Upgrading from older builds
 
 **Upgrades from before invitation-based linking require new authorization.** The panel retains existing Quip links. For previous launcher settings use the [import guide](setup.md#upgrading-the-previous-launcher). Existing language pairs and profiles stay in PostgreSQL. Previous chat lists, administrator IDs and default language variables have no effect. Back up first, including before running operator commands that apply migrations. Choose the existing PostgreSQL URL during setup to retain data. The `./quip docker` command uses a Compose project called `quip`. Never start two consumers with the same bot token.
 
-Stop the previous consumer, [switch Telegram to polling](telegram-implementation.md#migration-and-rollback) if appropriate, start the new instance and issue an invitation per unlinked destination. Review saved settings before reactivation, including assistant, search, glossary and tone. Re-enable voice and history deliberately. A pre-linking binary can reject the new migration or use old authorization rules. Use the corresponding pre-upgrade snapshot and verify access before reconnecting.
+1. Record linked scopes, language pairs, chat settings and retention. Keep this inventory private. Confirm that the backup restores before starting the new binary.
+2. Stop the previous consumer. [Switch Telegram to polling](telegram-implementation.md#migration-and-rollback) if appropriate. Start one candidate against the intended database and wait for migrations and health checks.
+3. Compare the inventory with **Chats** or `./quip links`. Issue an invitation per unlinked destination. Verify the ID rather than relying on the group title. Avoid manual edits to authorization rows.
+4. Review activation, assistant, search, glossary, tone and provider selection. Confirm transcription, spoken responses and history individually before allowing real traffic. A pre-linking binary can use older authorization rules. Rehearse [recovery](#recovery) with its matching snapshot.
 
 Quip no longer manages Discord servers. Remove the old `--features discord-admin` build argument and `DISCORD_ADMIN_ENABLED` setting. Remove any stored owner access tokens from the service configuration. Review permissions granted to the bot using [Discord setup](discord.md#setup). The `!aiadmin` alias still accepts conversation commands. The private `API_ADMIN_TOKEN` still controls the [translation API](http.md#translation-and-questions).
 

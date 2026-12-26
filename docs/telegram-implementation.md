@@ -7,7 +7,11 @@
 3. Choose **Vincular chat → Telegram** or run `./quip invite telegram --link` and open the link as a group owner or administrator. Choose the intended group. The link carries a one-time `startgroup` payload. If the bot is already there, use `/setup CODE` with the payload. Group commands may be visible. Avoid exposing unused codes. For a direct chat, send `/start CODE` privately to the bot.
 4. Choose two languages and confirm activation. Reopen `/setup` to edit settings. Use `/setup@BotUsername` where multiple bots are present. Quip verifies group admins through Telegram on each protected change. It ignores anonymous senders and channel posts. A direct chat is controlled by its participant.
 
+### How polling works
+
 **Long polling** means Quip asks Telegram for new messages over an outgoing HTTPS connection. Telegram can hold the request open until a message arrives. Quip immediately asks again. There is no public listener to configure. A full queue leaves unaccepted updates pending. Admission does not guarantee delivery after a process crash.
+
+**Conectado** confirms recent polling activity. A bot can belong to a group without an active Quip link. Match the intended destination by ID in **Chats** or `./quip links`, especially when groups have similar titles. Confirm `/setup` in that group before sending any test content.
 
 ## Providers and spending
 
@@ -25,10 +29,12 @@ Quip handles text and voice notes. A voice caption is translated together with t
 
 ## Voice and memory
 
-Enable [voice](../README.md#voice-requirements) and [history](privacy.md) separately from `/setup`. Both start off. Events can still be recorded.
+For written output only, [configure a transcription service](providers.md#voice-notes), then enable **Voz → Transcribir audio** in `/setup`. Leave **Responder con voz** off. **Privacidad → Guardar historial** controls shared context separately. These features start off. [Event and delivery metadata](privacy.md#local-records) can still be recorded.
 
 ## Migration and rollback
 
-Back up first and stop the old consumer. An existing webhook blocks polling. Only when ready to switch, run `./quip telegram --delete-webhook`. This requests preservation of pending updates. A polling conflict can also indicate another process using the same token. Check the consumer before retrying. Reauthorize each destination after upgrading.
+Back up first and stop the old consumer. An existing webhook blocks polling. Inspect with `./quip telegram`. Only when ready to switch, run `./quip telegram --delete-webhook`. This requests preservation of pending updates. A polling conflict can also indicate another process using the same token. Check the consumer before retrying.
+
+After upgrading, verify existing links, language pairs, activation, transcription and history. Only unlinked destinations need fresh authorization, including installations that predate private linking. See [upgrade steps](deployment.md#upgrading-from-older-builds).
 
 Advanced direct deployments can keep `TELEGRAM_WEBHOOK_SECRET` with a bot token to select the [legacy webhook](http.md#health-and-webhook). Configure Telegram to deliver messages and callback queries. Use HTTPS and the matching secret header. For rollback, stop polling before restoring a previous registration. Follow the [database recovery guide](deployment.md#recovery).

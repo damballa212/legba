@@ -36,9 +36,11 @@ inbound ID (up to 128 bytes), claim UUID, status and last transition time.
 Identifiers can be sensitive. Keep message bodies and error details out of
 the keys. Duplicate events do not extend retention.
 
-Call `delivery::purge(pool, retention_days)` during startup and periodic
+The [worker](../src/main.rs) calls `delivery::purge(pool, retention_days)` during startup and periodic
 retention sweeps even when history is disabled. It removes all states aged
-at least the configured number of 24-hour periods (1–365). Storage grows
+at least the configured number of 24-hour periods (1–365), with a shorter
+[chat-specific limit](privacy.md#retention-and-purge) where configured. Watch for
+`delivery retention sweep failed` separately from history cleanup. Storage grows
 with traffic during the window. Missed sweeps delay deletion. After deletion
 a late event can produce another reply. Keep the window longer than the
 expected retry period and maximum send duration.

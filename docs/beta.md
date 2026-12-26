@@ -2,7 +2,12 @@
 
 **Unreleased.** These notes describe the source checkout for evaluation. The [offline demo](demo.md) needs no running services.
 
+A merge to `main` updates the source candidate. Release review is tracked in [issue #1](https://github.com/damballa212/legba/issues/1). Synthetic CI checks do not establish live delivery, perceived quality or cost. Keep real beta feedback private and summarize only approved, anonymized findings.
+
 ## Candidate changelog
+
+- A [Rust and Leptos panel](setup.md) manages connections, per-chat settings, model selection, aggregate activity and private enrollment. A platform connection can have zero linked conversations.
+- [Text routing](providers.md) supports catalog checks, medium reasoning on compatible primary routes and separate backup providers. The OpenAI audio preset uses GPT-Transcribe. Verify existing credentials and model overrides on upgrade.
 
 - Discord and Telegram share translation rules and keep the original message. Conversations support a language pair, extra source languages on Discord, [profiles and glossary terms](profiles.md). New conversations default to neutral tone. Previously saved channels and chats can retain a legacy profile.
 - The new `!quip` prefix supports `help` and `ayuda`. The legacy prefix remains available. Both platforms use [private invitations](setup.md) and `/setup`. Mention answers require active translation.
@@ -27,6 +32,8 @@
 
 ## Install locally from source
 
+For a panel trial follow the [quickstart](../README.md#quickstart) and stop before entering any live tokens. For a worker-only health check, use the steps below.
+
 Use stable Rust, Cargo, cached locked dependencies and an isolated local PostgreSQL database. For an upgrade rehearsal, save the previous binary and configuration and verify a protected pre-upgrade snapshot first. Startup applies migrations and can immediately purge expired rows, even with history off.
 
 1. In a clean checkout, set `DATABASE_URL` privately for the disposable application database. Keep it separate from the test database. Leave bot tokens, API tokens, webhook secrets and provider keys unset. Check for inherited settings and local `.env` files.
@@ -34,7 +41,7 @@ Use stable Rust, Cargo, cached locked dependencies and an isolated local Postgre
 
 ```sh
 cargo build --frozen --bin legba
-APP_HOST=127.0.0.1 APP_PORT=8080 AI_ENABLED=false HISTORY_ENABLED=false cargo run --frozen --bin legba
+APP_HOST=127.0.0.1 APP_PORT=8080 AI_ENABLED=false HISTORY_ENABLED=false cargo run --frozen --bin legba -- serve
 ```
 
 3. From another terminal, run `curl --noproxy '*' -fsS http://127.0.0.1:8080/health`. Expect `{"status":"ok","service":"legba"}`. This checks HTTP liveness only. Stop the foreground process with Ctrl+C.

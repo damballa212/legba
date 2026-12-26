@@ -30,7 +30,19 @@ rustup target add wasm32-unknown-unknown
 
 `./quip`, `./quip panel` and `./quip configure` also open the panel. To build a standalone binary run `./scripts/build-web.sh` and `cargo build --locked --release --features panel`. Start it with `target/release/legba panel`. Both the assets and operator CLI are embedded. A default Cargo build without this feature supports the worker and CLI only.
 
-For an external database with only Docker installed, run `docker build -t quip-local .` and then `docker run --rm -it -p 127.0.0.1:8787:8787 -v quip-operator:/var/lib/quip quip-local panel --container`. Supply a PostgreSQL address reachable from inside the container. Use `--container` only on an isolated Docker network with the port published to loopback.
+### Standalone container
+
+For an external database with a Docker-only host, run the following from the checkout. Use a private interactive terminal for the initial code. The named volume survives container removal.
+
+```sh
+docker build -t quip-local .
+docker run --rm -it --name quip-local \
+  -p 127.0.0.1:8787:8787 \
+  -v quip-operator:/var/lib/quip \
+  quip-local panel --container
+```
+
+Use a PostgreSQL address reachable from inside the container. Loopback inside the container points to the container itself. Reserve `--container` for an isolated network with the port published to host loopback. To restart, repeat the run command with the same volume. While running, use `docker exec -it quip-local legba doctor` for diagnostics.
 
 ### Open and configure
 
@@ -43,15 +55,11 @@ For an external database with only Docker installed, run `docker build -t quip-l
 
 **Connection status.** The panel refreshes status every 20 seconds. A running worker reports successful Telegram polling or Discord gateway activity over a private pipe. Reports expire after 95 seconds. Legacy Telegram webhooks are shown separately. A connected bot may have zero linked chats. The panel shows platform IDs because the link records do not store group titles.
 
-**Which model is used?** The heading shows the saved primary model for translations and replies. Each explicit `TRANSLATION_*` value takes precedence over its base value in **Avanzado**. Keys can only be inherited for the same origin. **Respaldos** contains the two optional retries. Per-chat provider selection can override automatic routing. **Cambiar** edits a saved credential. Changing a destination requires entering its key again or removing the old key.
-
-**Catalog.** The shortcuts are suggestions. **Consultar catálogo** loads a searchable list on demand. OpenRouter has a public list. Other endpoints use saved HTTPS settings and their own credentials. **Verificar modelo guardado** checks membership in the saved provider's list. Neither action sends chat messages or proves that a model supports this request type, has available credit or grants generation access.
-
-OpenAI shortcuts include GPT-6.3 Astra and GPT-6.2 Sol. These models require at least low reasoning effort. Quip uses low even if the saved preference is off. See [OpenAI reasoning settings](https://developers.openai.com/api/docs/guides/reasoning). For recorded voice notes choose [GPT-Transcribe](https://developers.openai.com/api/docs/guides/speech-to-text) under **Voz y búsqueda**. Audio and text providers are configured independently. Changing the audio destination can change costs and data sharing.
-
-Choose **Medio** (`TRANSLATION_REASONING_EFFORT=medium`) to use medium reasoning for both primary translations and bilingual answers. Backups continue to use low effort. With reasoning disabled, bilingual answers retain low effort.
+**Models and credentials.** The heading shows the effective primary model. Check **Respaldos** and any per-chat selection too. Follow the [model selection guide](providers.md#choosing-a-model) for catalog checks, reasoning, separate audio services and credential inheritance. A model appearing in a catalog does not guarantee generation access.
 
 The Discord and Telegram marks are from [Simple Icons](https://simpleicons.org/). The panel embeds them locally.
+
+## Diagnostics
 
 For native diagnostics and terminal invitations, use the appropriate commands below. `doctor` validates settings locally. `--online` checks configured bot identities. `--provider` checks the model catalog. A bare `invite` without `--link` produces only the private code.
 
@@ -63,9 +71,13 @@ For native diagnostics and terminal invitations, use the appropriate commands be
 ./quip invite discord --link
 ```
 
+## Invitations and activation
+
 Each invitation is valid for **15 minutes**, once, on the selected platform. A verified admin who receives it can choose the destination. Keep it private until used. Each command queries the platform for the bot identity. Telegram opens a group picker. Discord provides an installation link and a separate `/setup` code for the chosen channel. A second channel needs its own invitation.
 
 Select **Elegir idiomas**, pick two different [languages](language-matrix.md), review the data-sharing notice and confirm **Activar traducción**. A previously saved pair starts paused. Check **Diagnóstico** for local feature availability. Send one approved test message and verify the reply. If a button expires, reopen `/setup`.
+
+Verify the destination and each feature separately. In **Chats → General**, enable transcription for written translations of voice notes. Spoken responses require a second switch and speech service. In **Privacidad**, history controls future use of conversation context. Set the window deliberately. A link alone enables neither feature. See [provider setup](providers.md#voice-notes) and [commands by role](commands.md).
 
 ## Changes during operation
 
@@ -81,7 +93,7 @@ The Spanish setup menu saves changes in PostgreSQL. Every new job checks the cur
 | Proveedor | Automatic retries, primary only or a configured backup only. Admins cannot enter endpoints or credentials. |
 | Desvincular | Confirm to revoke access. Existing profiles, language pairs and unexpired data can remain. |
 
-For Telegram forums the assistant, search, tone and glossary are per topic. See [topic scope](telegram-implementation.md#scope-and-limits).
+For Telegram forums the assistant, search, tone and glossary are per topic. See [topic scope](telegram-implementation.md#scope-and-limits). Use **Actividad** for recent aggregate results, **Resumen** for an overview and **Ajustes** for installation settings. If the bot is online but a chat is absent, follow [the connection checks](troubleshooting.md#connected-but-silent).
 
 ```sh
 ./quip mode
