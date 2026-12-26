@@ -4,6 +4,13 @@ This inventory covers the worker [router](../src/app/router.rs). Keep operator r
 
 The optional [operator panel](setup.md) uses a separate private listener. Its `GET /state` reports enrollment status. Its `POST /api` requires a matching local origin, `X-Quip: panel` and JSON. Operations after login require a session bearer token. Never proxy these routes publicly or log their bodies.
 
+| Listener | Default address | How to check |
+| --- | --- | --- |
+| Worker | `127.0.0.1:8080` | `curl -fsS http://127.0.0.1:8080/health` on the worker host or inside its container |
+| Panel | `127.0.0.1:8787` | Visit the [local panel](setup.md#open-and-configure). Managed Compose publishes the panel port only for the bot. |
+
+Panel login, chat invitations and the worker API token are separate credentials. HTTP calls return data to the caller. They cannot authorize a platform chat or send a reply on its behalf.
+
 ## Health and webhook
 
 | Method and path | Access | Result |
@@ -39,5 +46,10 @@ A successful response might look like this. The text and model depend on your pr
 ```
 
 - Translation and transcription accept optional string IDs `channel_id` and `user_id`. Omit the channel for stateless processing. With a channel, [storage](privacy.md) is scoped to the API, guild and channel. Only reuse identifiers within a trusted conversation.
-- Text translation and URL transcription also accept `extra_langs`, an array of source language codes. Audio requires [voice configuration](../README.md#voice-requirements). Ordinary transcription never publishes a message to Discord.
+- Text translation and URL transcription also accept `extra_langs`, an array of source language codes. The chat route accepts a question without conversation IDs. A caller-supplied `username` grants no permissions.
+- Both transcription routes require [voice configuration](providers.md#voice-notes). The [audio reader](../src/core/audio.rs) accepts HTTPS attachment URLs under `/attachments/` on `cdn.discordapp.com` or `media.discordapp.net` with no credentials or custom port. Treat signed URLs as private.
+- For `transcribe-live`, Base64-encode one complete recording. This route has no streaming protocol or extra source languages. Send the actual MIME type, for example `audio/ogg`, `audio/webm`, `audio/wav`, `audio/mpeg`, `audio/flac` or `audio/mp4`. The decoded recording must be nonempty, at most 10 MiB and at most 300 seconds long.
+
+## Errors and retries
+
 - Disabled routes return 404. Missing credentials can return 401. Check the request type and JSON on 400, 415 or 422. Reduce payload size on 413. A busy service can return 429. Check local configuration on 500 and upstream service availability on 502. Application errors include `error` and `message`. Body parsing and capacity errors can use other formats. Avoid blindly replaying requests that could already have incurred a charge or caused a write.

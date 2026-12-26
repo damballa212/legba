@@ -9,7 +9,7 @@
 | Discord and Telegram | Originals stay on the platform. Replies can contain translated text, transcripts, generated speech, author information and bilingual questions and answers. Anyone with access to the conversation may see them. Limit channel permissions and [Telegram chat access](telegram-implementation.md#setup). |
 | Primary text provider | Receives the message or transcript, language instructions and, when enabled, recent translation pairs and a sender language hint. Bilingual chat sends the question and any search context. The default AI endpoint is OpenRouter, which can route requests to an upstream model provider. Review both policies. |
 | Alternative text providers | Up to two configured fallbacks can receive the same prompt after a failed attempt. This includes history or search context when present. Leave fallback models unset to keep requests on the primary route. |
-| Transcription provider | Receives decoded WAV audio and model settings. The text provider then receives the transcript. The voice path uses the configured Whisper endpoint without a second transcription provider. |
+| Transcription provider | Receives decoded WAV audio and model settings. The text provider then receives the transcript. One [configured transcription route](providers.md#voice-notes) handles audio, including when only a written reply is requested. |
 | Speech provider | Receives translated text, model and voice settings to generate speech. Leave `TTS_BASE_URL` empty to disable synthesis. |
 | Tavily | Receives the question when `TAVILY_API_KEY` is set and search is enabled for the conversation. Search results may then go to the text providers. Leave the key unset to disable search. |
 
@@ -26,7 +26,7 @@ The [operator panel](setup.md) shows linked destination IDs, settings, glossary 
 | PostgreSQL table | New records |
 | --- | --- |
 | `translation_events` | With or without history, Quip can record a conversation key, platform, source type, languages, model, outcome, latency, event ID and timestamp. New events omit message content, user and message IDs, display names and raw errors. Conversation keys can still identify a chat. |
-| `translation_history` | With history enabled for the link or `HISTORY_ENABLED=true` for the HTTP service, accepted source text or transcripts and their translations are stored together. Quip prunes to eight pairs per conversation after writes and includes up to five recent pairs in a prompt. |
+| `translation_history` | With history enabled for the link or `HISTORY_ENABLED=true` for the HTTP service, accepted source text or transcripts and their translations are stored together. Quip prunes to eight pairs per conversation after writes. Prompts include up to five recent complete pairs within a combined 4,096-byte UTF-8 budget, excluding the current message. |
 | `translation_speakers` | With history enabled, Quip can store a sender ID, language and last-seen time per conversation. New writes omit display names. |
 
 History is shared across participants in a conversation. Discord and HTTP API keys are scoped separately by platform, guild and channel. Telegram uses the chat ID and adds the thread ID for [explicit forum topics](telegram-implementation.md#scope-and-limits). An API translation without a usable channel ID skips all three tables. Restrict access to the operator API because callers supply conversation identifiers.
@@ -45,7 +45,13 @@ In **Privacidad**, admins can shorten the instance window for their channel or e
 
 The [privacy migration](../migrations/202612250001_translation_privacy.sql) leaves existing data in place. Older events may contain text and identities. Turning history off stops context reads and writes. Unexpired rows can become available again if history is re-enabled.
 
-For an immediate manual purge, pause writers and have an authorized database operator confirm the database, scope and backup policy. In one transaction, count matching rows in all three tables, delete only the intended rows by `channel_id` and verify the counts before committing. Roll back on any mismatch. Use the stored keys, including any legacy identifiers. Current keys are `telegram:<chat>`, `telegram:<chat>:topic:<id>`, `discord:<guild byte length>:<guild>:<channel>` and `api:<guild byte length>:<guild>:<channel>`. There is no user-level filter for history pairs. A conversation purge affects all participants.
+### Immediate deletion
+
+For an authorized erasure, pause writers and confirm database identity, scope and backup policy. Use stored keys, including any legacy identifiers. Current keys are `telegram:<chat>`, `telegram:<chat>:topic:<id>`, `discord:<guild byte length>:<guild>:<channel>` and `api:<guild byte length>:<guild>:<channel>`.
+
+1. For conversation records, count matching rows by `channel_id` in `translation_history`, `translation_speakers`, `translation_events` and `message_delivery`. Include all relevant topics. History pairs have no user-level filter. A conversation purge affects all participants.
+2. In a transaction delete only the records within the authorized scope and verify counts before committing. Roll back on any mismatch. Removing delivery claims can allow a late duplicate reply.
+3. Review links, profiles, assistant settings, glossary terms and legacy records separately. Pausing translation, forgetting a language hint and unlinking each have a narrower effect.
 
 Handle copies on platforms, with providers and in backups separately. Purging Quip's tables does not retract replies or erase those copies.
 

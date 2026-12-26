@@ -1,5 +1,7 @@
 # Performance and delivery
 
+These are historical measurements of a local translation workload. They exclude real provider latency, audio conversion, the panel and platform delivery. For current operational symptoms compare [queue behavior](work.md) with [provider timeouts](providers.md#reasoning-and-retries) before attributing delays to PostgreSQL.
+
 ## Budgets set before tuning
 
 The local reference workload uses a warm Rust debug build, PostgreSQL 17 over a local socket, one active conversation and a loopback mock. Each group uses five prior messages, a neutral profile and 0, 100 or 1,000 unrelated speakers. After five warmups, 50 successful translations per group must satisfy these targets.

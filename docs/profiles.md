@@ -4,6 +4,8 @@ New conversations use neutral language and preserve the speaker's register.
 The migration assigns `legacy` once to each saved Discord channel (including
 disabled channels) and Telegram chat. A previously unconfigured chat starts neutral. Existing settings are untouched. Explicit Telegram forum topics start neutral and do not inherit a saved chat profile or glossary.
 
+In `/setup` use **Glosario y tono** for tone and glossary guidance. For example, in a Spanish–English chat, add one term, list it and test a sentence containing that term. Check both language directions. In a Telegram forum, perform all steps inside the intended [topic](telegram-implementation.md#scope-and-limits). A personal [language hint](commands.md#text-commands) only concerns the sender.
+
 Administrators can inspect and change settings in the current conversation.
 Both command names and actions below are supported.
 

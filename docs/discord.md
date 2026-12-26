@@ -14,12 +14,14 @@ Set a spending limit with the provider and check usage after the first translati
 
 ## Commands and first test
 
-Run `!quip translation status` and send a short sentence in a selected language. Expect an embed reply. Admins can use `!quip translation activate es ja` or append `ru` to translate Russian into Spanish. Both initial [codes](language-matrix.md) are required. `!quip translation deactivate` pauses translation and mention answers. See [conversation preferences](../README.md#conversation-preferences).
+Run `!quip translation status` and send a short test sentence in a selected language. Expect an embed reply under the original. Long translations split into descriptions of up to 4,096 UTF-16 units. If setup works but ordinary messages do not, check Message Content Intent and channel overrides.
+
+Admins can use `!quip translation activate es ja` or append `ru` to translate Russian into Spanish. Both initial [codes](language-matrix.md) are required. `!quip translation deactivate` pauses translation and mention answers. See [all commands and roles](commands.md).
 
 ## Voice and memory
 
-Ordinary text and the first matching audio attachment can generate two translation requests plus transcription. Enable voice under `/setup` after [configuring voice services](../README.md#voice-requirements). Spoken replies also need **Attach Files** and **Send Voice Messages**. History starts off. Enabling it shares recent messages across the channel and stores speaker hints. Review [retention](privacy.md#retention-and-purge).
+Quip can translate ordinary text and the first matching audio attachment separately. One post can cause two translation requests plus transcription. Follow [voice setup](providers.md#voice-notes) and enable transcription in `/setup`. For spoken replies also enable synthesis and grant **Attach Files** and **Send Voice Messages**. History starts off. Enabling it shares context across the channel and stores speaker hints. Review [retention](privacy.md#retention-and-purge).
 
 ## Migration and rollback
 
-Existing channels need fresh invitations after [upgrading](deployment.md#upgrading-from-older-builds). Use `/setup` to pause or unlink. For a release rollback, pause writes and follow [database recovery](deployment.md#recovery). Review the registered slash command if reverting to a version without interactions.
+After [upgrading](deployment.md#upgrading-from-older-builds), inspect linked scopes before issuing invitations. A channel from before private linking needs authorization. Current links survive an ordinary upgrade with the same database. Use `/setup` to pause or unlink. For a release rollback, pause writes and follow [database recovery](deployment.md#recovery). Review the registered slash command if reverting to a version without interactions.

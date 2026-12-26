@@ -1,5 +1,7 @@
 # Language matrix
 
+Select two distinct languages in [setup](setup.md#invitations-and-activation). For Spanish and Russian, Spanish input targets Russian and Russian input targets Spanish. A Discord administrator can add Portuguese as a third input with `!quip translation activate es ru pt`. Portuguese then targets Spanish. See [commands](commands.md#text-commands).
+
 Run `cargo test --test language_matrix` for deterministic checks without a provider or database.
 The ten fixtures cover 90 ordered directions. Each direction checks both channel orders,
 a translated greeting, a copied sentence, incompatible output, blank output, missing
@@ -18,7 +20,7 @@ Configuration accepts names and regional codes such as `PT_br`. Provider respons
 require a JSON object with nonempty string fields `translated` and `source_lang`.
 An enclosing Markdown code fence is allowed. The source must be a canonical code
 in the pair or the configured extras. A routes to B, B routes to A, and extras
-route to A. The provider computes the target locally. The legacy tuple parser
+route to A. Quip computes the target locally. The legacy tuple parser
 can guess a direction from plain text and is outside the provider path.
 
 ## Limits

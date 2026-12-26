@@ -40,6 +40,8 @@ results. It tracks at most 128 job keys and uses a temporary set of at most
 
 ## Adapter behavior
 
+A provider deadline covers one [text request chain](providers.md#reasoning-and-retries) within a job. A queue slot can also cover validation, audio conversion and platform calls. Reconnecting a worker can lose waiting jobs. A [delivery claim](delivery.md) helps suppress duplicate replies and cannot reconstruct the queue.
+
 Telegram topics with an explicit thread ID and topic marker use separate conversation queues within the same chat quota. [Operator input limits](http.md#translation-and-questions) apply independently of job counts.
 
 A full Discord queue drops the event and logs a warning. The original stays visible. Telegram polling leaves the first rejected update and subsequent updates pending for retry. The optional Telegram webhook responds with 429 if it cannot enqueue a message. A successful HTTP acknowledgement confirms admission only. The queue is per process. Ordering across multiple independent bot processes is outside this guarantee. Run a single consumer per platform when ordering matters.
