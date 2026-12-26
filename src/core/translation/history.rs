@@ -225,12 +225,12 @@ pub async fn update_speaker(
 pub async fn purge_expired(pool: &PgPool, days: u32) -> AppResult<()> {
     let mut tx = pool.begin().await?;
     for statement in [
-        "DELETE FROM translation_history WHERE created_at < now() - $1::float8 * interval '1 day'",
-        "DELETE FROM translation_speakers WHERE seen_at < now() - $1::float8 * interval '1 day'",
-        "DELETE FROM translation_events WHERE created_at < now() - $1::float8 * interval '1 day'",
+        "DELETE FROM translation_history WHERE created_at < now() - quip_retention_days(channel_id,$1) * interval '1 day'",
+        "DELETE FROM translation_speakers WHERE seen_at < now() - quip_retention_days(channel_id,$1) * interval '1 day'",
+        "DELETE FROM translation_events WHERE created_at < now() - quip_retention_days(channel_id,$1) * interval '1 day'",
     ] {
         sqlx::query(statement)
-            .bind(f64::from(days))
+            .bind(days as i32)
             .execute(&mut *tx)
             .await?;
     }

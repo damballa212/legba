@@ -9,6 +9,7 @@ use crate::{
         chat::{answer_term, answer_with_search, lang_flag, question_term},
         discord::channel_config,
         errors::{AppError, AppResult},
+        link::{self, Target},
         translation::{TranslationPlatform, TranslationRequest, TranslationSourceType, service},
         voice::{self, AudioInput},
     },
@@ -41,6 +42,21 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
     let guild_id_str = guild_id.to_string();
     let channel_id_str = msg.channel_id.to_string();
 
+    let Some(pool) = runtime.state.db.as_ref() else {
+        return Ok(());
+    };
+    let channel = crate::core::conversation::discord(&guild_id_str, &channel_id_str);
+    let target = Target::Discord {
+        guild: guild_id_str.clone(),
+        channel: channel_id_str.clone(),
+    };
+    // Check the current link before commands, mentions, history or provider calls.
+    let Some(effective) = link::access(pool, &target, &channel, cfg).await? else {
+        return Ok(());
+    };
+    let cfg = &effective;
+    let audio = audio.filter(|_| cfg.whisper_credentials().is_some());
+
     // `!quip ...` commands never go through translation.
     if let Some(rest) = crate::core::commands::command_body(trimmed_content) {
         let member_role_ids: Vec<_> = msg
@@ -52,10 +68,6 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
             .permissions
             .is_admin(guild_id, msg.author.id, &member_role_ids);
 
-        let Some(pool) = runtime.state.db.as_ref() else {
-            return Ok(());
-        };
-        let channel = crate::core::conversation::discord(&guild_id_str, &channel_id_str);
         let Some(claim) = crate::core::delivery::claim(pool, &channel, &msg.id.to_string()).await?
         else {
             return Ok(());
@@ -76,15 +88,8 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
         {
             Some(reply) => reply,
             None => {
-                commands::dispatch(
-                    pool,
-                    is_admin,
-                    &guild_id_str,
-                    &channel_id_str,
-                    rest.trim(),
-                    (&cfg.discord_default_lang_a, &cfg.discord_default_lang_b),
-                )
-                .await
+                commands::dispatch(pool, is_admin, &guild_id_str, &channel_id_str, rest.trim())
+                    .await
             }
         };
 
@@ -98,12 +103,12 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
         && (trimmed_content.contains(&format!("<@{bot_id}>"))
             || trimmed_content.contains(&format!("<@!{bot_id}>")))
     {
-        return handle_mention(runtime, msg, &channel_id_str, &guild_id_str).await;
+        return handle_mention(runtime, cfg, msg, &channel_id_str, &guild_id_str).await;
     }
 
-    let Some(pool) = runtime.state.db.as_ref() else {
+    if audio.is_none() && trimmed_content.is_empty() {
         return Ok(());
-    };
+    }
     let Some(config) = channel_config::get(pool, &channel_id_str, &guild_id_str)
         .await
         .inspect_err(|_| warn!("discord channel lookup failed"))?
@@ -113,8 +118,8 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
     if !config.translation_enabled || !cfg.ai_enabled {
         return Ok(());
     }
-    let key = crate::core::conversation::discord(&guild_id_str, &channel_id_str);
-    let Some(claim) = crate::core::delivery::claim(pool, &key, &msg.id.to_string()).await? else {
+    let Some(claim) = crate::core::delivery::claim(pool, &channel, &msg.id.to_string()).await?
+    else {
         return Ok(());
     };
 
@@ -222,6 +227,7 @@ fn translation_request(
 
 async fn handle_mention(
     runtime: &GatewayRuntime,
+    cfg: &crate::core::config::AppConfig,
     msg: &Message,
     channel_id_str: &str,
     guild_id: &str,
@@ -249,15 +255,7 @@ async fn handle_mention(
     let Some(claim) = crate::core::delivery::claim(pool, &key, &msg.id.to_string()).await? else {
         return Ok(());
     };
-    let response = match answer_with_search(
-        &runtime.state.config,
-        &question,
-        &lang_a,
-        &lang_b,
-        search,
-    )
-    .await
-    {
+    let response = match answer_with_search(cfg, &question, &lang_a, &lang_b, search).await {
         Ok(response) => response,
         Err(_) => {
             warn!("discord mention chat failed");
@@ -508,6 +506,77 @@ mod tests {
         }
         msg.content.clear();
         assert!(handle(&runtime, &msg).await.is_ok());
+    }
+
+    mod common {
+        use crate as legba;
+        include!("../../../tests/common/mod.rs");
+    }
+
+    #[tokio::test]
+    async fn even_enabled_legacy_channels_need_a_link_before_work_or_changes() {
+        use twilight_model::id::Id;
+        let pool = common::test_pool().await;
+        let provider = wiremock::MockServer::start().await;
+        let config = crate::core::config::AppConfig::from_pairs([
+            ("DATABASE_URL", "unused"),
+            ("AI_ENABLED", "true"),
+            ("TRANSLATION_API_KEY", "fixture"),
+            ("TRANSLATION_BASE_URL", &provider.uri()),
+        ])
+        .unwrap();
+        let state = crate::app::AppState::new(config, pool.clone(), None).unwrap();
+        assert!(state.discord.is_none());
+        let runtime = GatewayRuntime::new(state);
+        *runtime.bot_user_id.write().unwrap() = Some(Id::new(200));
+        let mut msg = mixed_message();
+        msg.channel_id = Id::new(uuid::Uuid::new_v4().as_u64_pair().0);
+        let channel = msg.channel_id.to_string();
+        let guild = msg.guild_id.unwrap();
+        runtime.permissions.set_guild(guild, msg.author.id, &[]);
+        let guild = guild.to_string();
+        let key = crate::core::conversation::discord(&guild, &channel);
+        channel_config::upsert(&pool, &channel, &guild, true, "es", "en", &[])
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO conversation_assistant(channel_id,assistant,mentions) VALUES ($1,true,true)")
+            .bind(&key).execute(&pool).await.unwrap();
+        for (id, text) in [
+            (1, "Hello there!"),
+            (2, "<@200> Hello?"),
+            (3, "!quip translation deactivate"),
+        ] {
+            msg.id = Id::new(id);
+            msg.content = text.into();
+            handle(&runtime, &msg).await.unwrap();
+        }
+        assert!(provider.received_requests().await.unwrap().is_empty());
+        assert!(
+            channel_config::get(&pool, &channel, &guild)
+                .await
+                .unwrap()
+                .unwrap()
+                .translation_enabled
+        );
+        let target = Target::Discord {
+            guild: guild.clone(),
+            channel: channel.clone(),
+        };
+        link::allow_fixture(&pool, &target).await;
+        handle(&runtime, &msg).await.unwrap();
+        assert!(
+            !channel_config::get(&pool, &channel, &guild)
+                .await
+                .unwrap()
+                .unwrap()
+                .translation_enabled
+        );
+        for (id, text) in [(4, "<@200> Hello?"), (5, "Hello there!")] {
+            msg.id = Id::new(id);
+            msg.content = text.into();
+            handle(&runtime, &msg).await.unwrap();
+        }
+        assert!(provider.received_requests().await.unwrap().is_empty());
     }
 
     fn translated(text: &str) -> service::TranslationResult {

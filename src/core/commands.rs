@@ -133,10 +133,10 @@ pub(crate) fn command_body(input: &str) -> Option<&str> {
 pub(crate) fn help(rest: &str) -> Option<&'static str> {
     match rest.trim().to_ascii_lowercase().as_str() {
         "" | "help" => Some(
-            "Quip · Translation help\n!quip translation status\n!quip language · !quip language forget\nAdmins can use !quip translation activate es en or !quip translation deactivate. Use !quip profile for tone and !quip mentions status for assistant settings.",
+            "Quip · Translation help\n/setup · Link and configure Quip\n!quip translation status\n!quip language · !quip language forget\nAdmins can use !quip translation activate es en or !quip translation deactivate. Use !quip profile for tone and !quip mentions status for assistant settings.",
         ),
         "ayuda" => Some(
-            "Quip · Ayuda de traducción\n!quip traduccion estado\n!quip idioma · !quip idioma olvidar\nLos administradores pueden usar !quip traduccion activar es en o !quip traduccion desactivar. Usa !quip perfil para el tono y !quip menciones estado para los ajustes del asistente.",
+            "Quip · Ayuda de traducción\n/setup · Vincular y configurar Quip\n!quip traduccion estado\n!quip idioma · !quip idioma olvidar\nLos administradores pueden usar !quip traduccion activar es en o !quip traduccion desactivar. Usa !quip perfil para el tono y !quip menciones estado para los ajustes del asistente.",
         ),
         _ => None,
     }

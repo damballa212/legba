@@ -42,6 +42,6 @@ results. It tracks at most 128 job keys and uses a temporary set of at most
 
 Telegram topics with an explicit thread ID and topic marker use separate conversation queues within the same chat quota. [Operator input limits](http.md#translation-and-questions) apply independently of job counts.
 
-A full Discord queue drops the event and logs a warning. The original stays visible. The Telegram webhook responds with 429 if it cannot enqueue a message. A successful HTTP acknowledgement confirms admission only. The queue is per process. Ordering across multiple independent bot processes is outside this guarantee. Run a single consumer per platform when ordering matters.
+A full Discord queue drops the event and logs a warning. The original stays visible. Telegram polling leaves the first rejected update and subsequent updates pending for retry. The optional Telegram webhook responds with 429 if it cannot enqueue a message. A successful HTTP acknowledgement confirms admission only. The queue is per process. Ordering across multiple independent bot processes is outside this guarantee. Run a single consumer per platform when ordering matters.
 
 The operator translation API permits eight simultaneous requests per process and rejects excess requests with 429. HTTP transcription returns data to the caller. Only the chat adapters deliver voice replies. The operator API is private and has no end-user identity. Do not expose it as a public client API.

@@ -39,12 +39,7 @@ fn blank_optional_tokens_are_absent() {
 
 #[test]
 fn flags_require_boolean_values() {
-    for name in [
-        "DISCORD_GATEWAY_ENABLED",
-        "AI_ENABLED",
-        "HISTORY_ENABLED",
-        "TELEGRAM_ALLOW_ALL_CHATS",
-    ] {
+    for name in ["DISCORD_GATEWAY_ENABLED", "AI_ENABLED", "HISTORY_ENABLED"] {
         for value in ["", " ", "1", "yes", "flase"] {
             let error = config(&[DISCORD, API, (name, value)]).unwrap_err();
             assert!(error.to_string().contains(name));
@@ -80,9 +75,7 @@ fn invalid_bind_settings_fail_before_startup() {
 #[test]
 fn partial_integrations_are_rejected() {
     for settings in [
-        vec![TELEGRAM],
         vec![SECRET],
-        vec![TELEGRAM, (SECRET.0, " ")],
         vec![SECRET, (TELEGRAM.0, "")],
         vec![("DISCORD_GATEWAY_ENABLED", "true")],
     ] {
@@ -193,13 +186,15 @@ fn example_defaults_to_http_only() {
 }
 
 #[test]
-fn telegram_defaults_are_validated_and_normalized() {
-    for b in ["ES", "zz"] {
-        assert!(config(&[("TELEGRAM_DEFAULT_LANG_B", b)]).is_err());
-    }
-    let cfg = config(&[("TELEGRAM_DEFAULT_LANG_B", "EN")]).unwrap();
-    assert_eq!(cfg.telegram_default_lang_a, "es");
-    assert_eq!(cfg.telegram_default_lang_b, "en");
+fn polling_requires_only_the_token_and_ignores_retired_access_lists() {
+    let cfg = config(&[
+        TELEGRAM,
+        ("TELEGRAM_ADMIN_USER_IDS", "ignored"),
+        ("TELEGRAM_ALLOWED_CHAT_IDS", "ignored"),
+        ("TELEGRAM_ALLOW_ALL_CHATS", "true"),
+    ])
+    .unwrap();
+    assert!(cfg.telegram_bot_token.is_some() && cfg.telegram_webhook_secret.is_none());
 }
 
 #[tokio::test]
@@ -239,25 +234,17 @@ async fn live_body_limit_accounts_for_base64_only_on_live_route() {
 }
 
 #[test]
-fn platform_language_defaults_and_speech_override_are_independent() {
+fn speech_override_supports_global_and_per_language_defaults() {
     let cfg = config(&[
-        ("DISCORD_DEFAULT_LANG_A", "EN"),
-        ("DISCORD_DEFAULT_LANG_B", "de"),
         ("TTS_VOICE", "custom"),
         ("TTS_VOICES", "ja=demo, en=alternate"),
     ])
     .unwrap();
-    assert_eq!(
-        (&*cfg.discord_default_lang_a, &*cfg.discord_default_lang_b),
-        ("en", "de")
-    );
-    assert_eq!(&cfg.telegram_default_lang_a, "es");
     assert_eq!(cfg.tts_voice_for("ja"), "demo");
     assert_eq!(cfg.tts_voice_for("en"), "alternate");
     assert_eq!(cfg.tts_voice_for("ru"), "custom");
     assert_eq!(config(&[]).unwrap().tts_voice_for("ru"), "onyx");
     for field in [
-        ("DISCORD_DEFAULT_LANG_B", "es"),
         ("TTS_VOICES", "invalid"),
         ("TTS_VOICES", "ja=x,JA=y"),
         ("TTS_VOICES", "en="),

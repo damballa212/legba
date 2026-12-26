@@ -49,7 +49,6 @@ async fn text_and_voice_work_in_all_platform_modes() {
                 "TELEGRAM_WEBHOOK_SECRET",
                 if telegram { "fixture" } else { "" },
             ),
-            ("TELEGRAM_ALLOWED_CHAT_IDS", "-42"),
             ("API_ADMIN_TOKEN", "operator"),
             ("AI_ENABLED", "true"),
             ("TRANSLATION_API_KEY", "fixture"),

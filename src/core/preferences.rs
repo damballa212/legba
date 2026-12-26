@@ -153,16 +153,42 @@ pub async fn mention_languages(
     pool: &PgPool,
     channel: &str,
     discord: Option<(&str, &str)>,
-    telegram: Option<(i64, &str, &str)>,
+    telegram: Option<i64>,
 ) -> AppResult<Option<(String, String, bool)>> {
-    let row=match (discord,telegram){
-        (Some((guild,id)),None) if crate::core::conversation::discord(guild,id)==channel =>
-         sqlx::query_as("SELECT c.lang_a,c.lang_b,s.search FROM conversation_assistant s JOIN discord_channel_config c ON c.channel_id=$2 AND c.guild_id=$3 WHERE s.channel_id=$1 AND s.assistant AND s.mentions")
-             .bind(channel).bind(id).bind(guild).fetch_optional(pool).await?,
-        (None,Some((id,a,b))) if crate::core::telegram::context_belongs_to_chat(channel, id) =>
-         sqlx::query_as("SELECT coalesce(c.lang_a,$3),coalesce(c.lang_b,$4),s.search FROM conversation_assistant s LEFT JOIN telegram_chat_config c ON c.chat_id=$2 WHERE s.channel_id=$1 AND s.assistant AND s.mentions")
-             .bind(channel).bind(id).bind(a).bind(b).fetch_optional(pool).await?,
-        _=>None
+    let row = match (discord, telegram) {
+        (Some((guild, id)), None) if crate::core::conversation::discord(guild, id) == channel => {
+            sqlx::query_as(
+                "SELECT c.lang_a,c.lang_b,s.search
+                 FROM conversation_assistant s
+                 JOIN discord_channel_config c ON c.channel_id=$2
+                 AND c.guild_id=$3
+                 WHERE c.translation_enabled
+                 AND s.channel_id=$1
+                 AND s.assistant
+                 AND s.mentions",
+            )
+            .bind(channel)
+            .bind(id)
+            .bind(guild)
+            .fetch_optional(pool)
+            .await?
+        }
+        (None, Some(id)) if crate::core::telegram::context_belongs_to_chat(channel, id) => {
+            sqlx::query_as(
+                "SELECT c.lang_a,c.lang_b,s.search
+                 FROM conversation_assistant s
+                 JOIN telegram_chat_config c ON c.chat_id=$2
+                 WHERE c.translation_enabled
+                 AND s.channel_id=$1
+                 AND s.assistant
+                 AND s.mentions",
+            )
+            .bind(channel)
+            .bind(id)
+            .fetch_optional(pool)
+            .await?
+        }
+        _ => None,
     };
     Ok(row)
 }

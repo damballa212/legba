@@ -24,7 +24,7 @@ Use HTTPS and keep secrets out of URLs, logs and source control. [Provider setti
 | PostgreSQL table | New records |
 | --- | --- |
 | `translation_events` | With or without history, Quip can record a conversation key, platform, source type, languages, model, outcome, latency, event ID and timestamp. New events omit message content, user and message IDs, display names and raw errors. Conversation keys can still identify a chat. |
-| `translation_history` | With `HISTORY_ENABLED=true`, accepted source text or transcripts and their translations are stored together. Quip prunes to eight pairs per conversation after writes and includes up to five recent pairs in a prompt. |
+| `translation_history` | With history enabled for the link or `HISTORY_ENABLED=true` for the HTTP service, accepted source text or transcripts and their translations are stored together. Quip prunes to eight pairs per conversation after writes and includes up to five recent pairs in a prompt. |
 | `translation_speakers` | With history enabled, Quip can store a sender ID, language and last-seen time per conversation. New writes omit display names. |
 
 History is shared across participants in a conversation. Discord and HTTP API keys are scoped separately by platform, guild and channel. Telegram uses the chat ID and adds the thread ID for [explicit forum topics](telegram-implementation.md#scope-and-limits). An API translation without a usable channel ID skips all three tables. Restrict access to the operator API because callers supply conversation identifiers.
@@ -34,6 +34,10 @@ The translation tables do not store audio. The separate profile and assistant se
 The [written delivery journal](delivery.md) also stores conversation and message identifiers, a claim ID, state and timestamps, even with history disabled. Old chat-level records stay at chat scope. Include both old and topic-specific keys in retention reviews.
 
 ## Retention and purge
+
+The database stores destination IDs, enrollment type, settings and a link version. Invitation rows contain a digest, platform and expiry. Redemption deletes the row. Expired codes are rejected immediately and cleaned up hourly or on new issuance. Keep invitation links private. Telegram group commands may be visible to participants.
+
+In **Privacidad**, admins can shorten the instance window for their channel or entire Telegram chat, including its topics. The limit applies to history, speakers, events and delivery tracking. Unlinking removes the link and its custom window. Any remaining records then use the instance window. Saved languages, assistant switches and glossary entries can survive unlinking. Unlinking does not erase earlier records or cancel a request already sent.
 
 `RETENTION_DAYS` defaults to **7** and accepts integers from **1 to 365**. Invalid values prevent startup. History reads exclude expired records. The [server](../src/main.rs) schedules a [transactional purge](../src/core/translation/history.rs) immediately after startup migrations and hourly thereafter, even with history disabled. It removes history and events by `created_at` and speakers by `seen_at`. Downtime or failed sweeps can delay deletion. Check for `conversation retention sweep failed` and verify expired row counts after recovery.
 
@@ -47,7 +51,7 @@ Handle copies on platforms, with providers and in backups separately. Purging Qu
 
 Before upgrading or shortening retention, review the cutoff and preserve a protected recovery point under your backup policy. The first sweep can delete old records immediately.
 
-- To stop saving context, set `HISTORY_ENABLED=false` and restart Quip. To stop translation and bilingual AI requests, set `AI_ENABLED=false` and restart. Restore the previous valid retention setting to change future sweeps. Increasing it cannot recover deleted rows.
+- To stop saving bot context, turn off history under `/setup`. For HTTP, set `HISTORY_ENABLED=false` and restart Quip. To stop translation and bilingual AI requests, set `AI_ENABLED=false` and restart. Restore the previous valid retention setting to change future sweeps. Increasing it cannot recover deleted rows.
 - For a binary rollback, pause writes and test the previous release against an isolated, compatible database copy. The migration allows null event input and speaker names. Restoring the old constraints can fail on newer rows. Use a compatible pre-upgrade snapshot if necessary, reconcile later writes and respect prior erasure requests before resuming traffic. Older code may resume storing content.
 
 ## Duplicate suppression

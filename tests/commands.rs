@@ -28,8 +28,8 @@ async fn permissions_and_validation_run_before_storage() {
         (true, "translation activate es zz", "Unsupported language"),
         (true, "traduccion activar zz ja", "Idioma no reconocido"),
         (true, "translation activate es", "Usage"),
-        (true, "translation activate", "Could not save"),
-        (true, "traduccion activar <#999>", "No se pudo guardar"),
+        (true, "translation activate", "Usage"),
+        (true, "traduccion activar <#999>", "Uso"),
         (true, "translation deactivate <#111>", "current channel"),
         (true, "translation activate <#111> es ru", "current channel"),
         (false, "traduccion estado <#111>", "canal actual"),
@@ -40,21 +40,20 @@ async fn permissions_and_validation_run_before_storage() {
             "No se pudo guardar",
         ),
     ] {
-        let reply = dispatch(&pool, admin, "42", "999", input, ("en", "fr")).await;
+        let reply = dispatch(&pool, admin, "42", "999", input).await;
         assert!(reply.contains(expected), "{input}: {reply}");
     }
 }
 
 #[tokio::test]
-async fn omitted_codes_validate_the_supplied_defaults_only() {
+async fn omitted_codes_cannot_reset_languages() {
     let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
     pool.close().await;
-    let defaults = ("fr", "fr");
     for (input, expected) in [
-        ("translation activate <#999>", "different languages"),
+        ("translation activate <#999>", "Usage"),
         ("translation activate en fr", "Could not save"),
     ] {
-        let reply = dispatch(&pool, true, "42", "999", input, defaults).await;
+        let reply = dispatch(&pool, true, "42", "999", input).await;
         assert!(reply.contains(expected), "{input}: {reply}");
     }
 }

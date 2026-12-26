@@ -7,48 +7,45 @@
 Quip helps people who speak different languages follow the same conversation in Discord and Telegram. It translates eligible messages automatically using a language pair saved in PostgreSQL.
 
 - **Discord** translates in enabled server channels. Quip replies to the source message with one or more embeds and keeps the original.
-- **Telegram** replies to messages in allowed chats and keeps the originals. Each chat uses one language pair. See the [Telegram guide](docs/telegram-implementation.md).
+- **Telegram** replies to messages in linked chats and keeps the originals. Each chat uses one language pair. See the [Telegram guide](docs/telegram-implementation.md).
 - **Optional features** include voice transcription, synthesized speech, bilingual answers to bot mentions and web search for those answers. Availability depends on the configured providers.
 
 **Before upgrading**, verify a database backup and set your retention period. On startup Quip can delete legacy conversation records older than seven days by default.
 
 **Translation history is off by default.** Quip still sends content to configured providers and records translation metadata. Review [data sharing, retention and rollback](docs/privacy.md) before enabling AI or upgrading an existing database.
 
-One Rust process serves HTTP and optionally runs the Discord Gateway. The platforms share translation and chat logic. Quip needs no permission to manage roles or channels.
+Quip uses outgoing connections to both platforms. The standard installation needs no public domain, inbound port, webhook or admin ID list.
 
 ## Quickstart
 
-For example, a Discord administrator runs `!quip translation activate es en`. Ana writes “¿Jugamos mañana?” and Quip replies “Shall we play tomorrow?” in the same channel. Both messages stay visible. This example is synthetic.
-
-### Fresh local database
-
-Start from the checkout root with stable Rust, Cargo, Python 3.10+, Docker Compose and free local ports 5432 and 8080. Use a clean shell without inherited bot, database or provider settings. For an unmerged candidate, check out the corresponding pull request branch first.
+For a new installation use a POSIX terminal with Python 3.10+, GnuPG and Docker with Compose v2. Have a Telegram or Discord bot token and a text provider key ready. [Existing installation? Read the migration notes first.](docs/deployment.md#upgrading-from-older-builds)
 
 ```sh
-python3 scripts/init_local.py
-docker compose up -d --wait postgres
-cargo run --locked
+./quip setup
+./quip doctor --online
+./quip docker
 ```
 
-The initializer creates a private `.env` with a random password for a new PostgreSQL 17 volume. It refuses to overwrite an existing file. Keep it private. Both HTTP and the published database port default to loopback. Quip applies migrations on startup. With the generated settings only health is available.
+Enter credentials only at the private prompts. Leave the database URL blank for a new local PostgreSQL instance. The wizard encrypts settings outside the checkout and ignores `.env`. The first build can take several minutes.
 
-### Existing database
+Choose your platform in a private terminal.
 
-Skip the initializer. Preserve an existing `.env` or create one with `(umask 077 && cp -n .env.example .env)`. Set `DATABASE_URL` privately. For an existing Compose volume also set `POSTGRES_PASSWORD` to its current password. Changing the file cannot rotate that password. Check the [upgrade and recovery guide](docs/deployment.md) before running `cargo run --locked`.
+| Platform | Link a destination |
+| --- | --- |
+| [Telegram](docs/telegram-implementation.md) | Run `./quip invite telegram` and open the link as a group admin. Review group privacy before translating ordinary messages. |
+| [Discord](docs/discord.md) | Enable Message Content Intent, run `./quip invite discord` and install the bot. Use `/setup code:…` in the target channel as a server admin. |
 
-### Check the service
-
-From another terminal run the following check.
-
-```sh
-curl -fsS http://127.0.0.1:8080/health
-```
-
-Expect `{"status":"ok","service":"legba"}`. This checks HTTP liveness only.
+**Select two languages and confirm.** For Spanish and English, “¿Jugamos mañana?” might receive “Shall we play tomorrow?” in the same conversation. Both messages stay visible. This example is synthetic.
 
 ## Configuration
 
-Use [the environment template](.env.example) as a starting point. [AppConfig](src/core/config.rs) defines the defaults. Restart Quip after changing environment variables.
+Open `/setup` again to change languages, pause, manage voice, provider selection, history, retention, tone and assistant settings, or unlink. Administrators come from the platform. Changes apply to subsequent work without restarting. New installations are private. Invitations expire after 15 minutes and work once.
+
+See the [operator guide](docs/setup.md) for keyring storage, diagnostics, public enrollment, native Rust, existing databases, optional services and shutdown.
+
+### Advanced service settings
+
+For direct deployments, [AppConfig](src/core/config.rs) also accepts process environment variables. See the [reference template](.env.example). Service credentials and startup options require a restart.
 
 | Feature | Settings |
 | --- | --- |
@@ -57,19 +54,19 @@ Use [the environment template](.env.example) as a starting point. [AppConfig](sr
 | Optional retries | Set `TRANSLATION_FALLBACK_MODEL` or `TRANSLATION_FALLBACK2_MODEL` with the corresponding `_BASE_URL` and `_API_KEY`. Both URLs default to `AI_BASE_URL`. Leave models unset to disable retries through other providers. |
 | Voice | See [voice requirements](#voice-requirements) for transcription and optional speech synthesis. |
 | Web search | Set `TAVILY_API_KEY` and opt in per channel or chat to send mention questions to Tavily. |
-| Translation history | `HISTORY_ENABLED=false` and `RETENTION_DAYS=7` by default. The [retention sweep](docs/privacy.md#retention-and-purge) also runs with history off. |
-| Telegram | Configure the [webhook and chat access](docs/telegram-implementation.md#setup) independently of the Discord Gateway. |
+| Translation history | Off per link until enabled from `/setup`. `HISTORY_ENABLED` controls the HTTP default. `RETENTION_DAYS=7` caps retention by default. The [retention sweep](docs/privacy.md#retention-and-purge) also runs with history off. |
+| Telegram | Configure [polling and chat access](docs/telegram-implementation.md#setup) independently of the Discord Gateway. |
 
 Blank provider settings use defaults. Keys can be inherited only within the same origin (scheme, host and effective port). Set a dedicated key for each different origin. Check [provider routing](docs/privacy.md#provider-routing) before sharing any content.
 
-Enable the translation API under `/guilds` with `API_ADMIN_TOKEN` via a bearer token or `X-API-Key`. Keep the API private. See the [route inventory and request examples](docs/http.md). Only the Telegram webhook needs public ingress for Telegram.
+Enable the translation API under `/guilds` with `API_ADMIN_TOKEN` via a bearer token or `X-API-Key`. Keep the API private. See the [route inventory and request examples](docs/http.md).
 
 ### Platform modes and upgrades
 
 | Mode | Required beyond PostgreSQL |
 | --- | --- |
 | Discord | `DISCORD_BOT_TOKEN`. The gateway starts by default when a token is present. |
-| Telegram | `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` together. Set an allowlist before accepting messages. |
+| Telegram | `TELEGRAM_BOT_TOKEN` enables polling. Set `TELEGRAM_WEBHOOK_SECRET` only for a legacy webhook. |
 | Both | Both sets of settings. Each platform keeps separate conversations. |
 | HTTP only | Leave bot tokens empty. Set `API_ADMIN_TOKEN` for authenticated translation and chat. |
 
@@ -83,7 +80,7 @@ Upgrading from a build with server management? See the [migration notes](docs/de
 
 ## Voice requirements
 
-Enable text translation and make `ffmpeg` available on the process PATH, even for transcription alone. Quip accepts up to **10 MiB and 300 seconds** per input. It decodes Ogg/Opus, WebM, WAV, MP3, FLAC or MP4/M4A audio to mono 16 kHz WAV. Discord downloads require HTTPS attachment URLs under `/attachments/` on `cdn.discordapp.com` or `media.discordapp.net`.
+Enable transcription and optional speech under `/setup` → **Voz** for each link. Enable text translation and make `ffmpeg` available on the process PATH, even for transcription alone. Quip accepts up to **10 MiB and 300 seconds** per input. It decodes Ogg/Opus, WebM, WAV, MP3, FLAC or MP4/M4A audio to mono 16 kHz WAV. Discord downloads require HTTPS attachment URLs under `/attachments/` on `cdn.discordapp.com` or `media.discordapp.net`.
 
 - Transcription requires an endpoint supporting `/audio/transcriptions`. Configure `WHISPER_BASE_URL`, `WHISPER_API_KEY` and `WHISPER_MODEL` (default `whisper-1`).
 - Synthesized replies require `/audio/speech` with PCM output and Ogg/Opus encoding. Configure `TTS_BASE_URL`, `TTS_API_KEY` and `TTS_MODEL` (default `tts-1`). Each service needs its own explicit base URL to opt in. It can reuse the translation key only on the same origin. Leave both URLs empty to disable voice.
@@ -98,11 +95,11 @@ Set a valid `DISCORD_BOT_TOKEN`, enable **Message Content Intent** in the Discor
 
 Grant View Channel, Read Message History, Send Messages and Embed Links where needed. Allow Send Messages in Threads for threads and Attach Files and Send Voice Messages for voice replies. Translation needs neither Manage Messages nor Administrator on the bot. Server owners and members with Administrator can change settings.
 
-The Gateway ignores bots and direct messages. The [work queue](docs/work.md) limits outstanding jobs per conversation, sender and community. Review [delivery recovery](docs/delivery.md) and [local measurements](docs/performance.md). Long translations split into embed descriptions of up to 4,096 UTF-16 units. Mentions are opt-in and independent of translation. They require a saved language pair on Discord.
+The Gateway ignores bots and direct messages. The [work queue](docs/work.md) limits outstanding jobs per conversation, sender and community. Review [delivery recovery](docs/delivery.md) and [local measurements](docs/performance.md). Long translations split into embed descriptions of up to 4,096 UTF-16 units. Mention answers require active translation and assistant opt-in.
 
 | Command | Effect | Who can use it |
 | --- | --- | --- |
-| `!quip translation activate es ja` | Enable Spanish and Japanese in this channel. Omitting both codes sets the configured defaults (`DISCORD_DEFAULT_LANG_A=es` and `DISCORD_DEFAULT_LANG_B=ja`), replacing any previous pair. | Server admins |
+| `!quip translation activate es ja` | Enable Spanish and Japanese in this channel. Both codes are required. | Server admins |
 | `!quip translation status` | Show status. Saved languages are displayed while enabled. | Server members |
 | `!quip translation deactivate` | Disable translation in this channel. | Server admins |
 
@@ -135,12 +132,12 @@ Quip is the product name. See the [name review](docs/identity.md) before distrib
 | `legba` in Cargo.toml and Cargo.lock | Cargo package, crate imports in the binary and tests, and executable name used by launch commands. |
 | `service: "legba"` in [health](src/interfaces/http/health.rs) | HTTP response checked by [the API test](tests/phase1.rs) and available to monitoring clients. |
 | `legba/0.1` in the [Discord client](src/core/discord.rs) | Existing HTTP User-Agent sent to Discord. |
-| `legba` and `legba-postgres` in local setup | Database and container names referenced by Compose, its health check and local connection settings. |
+| `legba` in local setup | Database name used by Compose and the local connection settings. |
 | `legba` in log filters and startup output | Rust logging targets and the existing startup message used to identify the process. |
 
 ## Verification
 
-Use stable Rust with rustfmt and Clippy, Python 3.10+, cargo-audit 0.23.0, FFmpeg with libopus and an empty **disposable** PostgreSQL database. Supply `TEST_DATABASE_URL` in the shell. Tests run migrations and write sample data. They never fall back to the application's `DATABASE_URL`.
+Use stable Rust with rustfmt and Clippy, Python 3.10+, GnuPG, cargo-audit 0.23.0, FFmpeg with libopus and an empty **disposable** PostgreSQL database. Supply `TEST_DATABASE_URL` in the shell. Tests run migrations and write sample data. They never fall back to the application's `DATABASE_URL`.
 
 Run [`./verify.sh`](./verify.sh) for formatting, compilation, strict Clippy, PR and documentation tests, the Rust suite and [dependency review](docs/dependency-review.md). CI uses the same script with an ephemeral PostgreSQL 17 service. The three live provider tests remain opt-in and require dedicated credentials.
 

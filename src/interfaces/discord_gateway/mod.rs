@@ -3,6 +3,7 @@
 //! server as a background task (see `main.rs`).
 
 pub mod commands;
+mod interactions;
 pub mod message_handler;
 pub mod permissions;
 
@@ -57,6 +58,8 @@ pub async fn run(state: AppState) -> AppResult<()> {
 
     let runtime = Arc::new(GatewayRuntime::new(state));
 
+    // Keep short-lived interaction acknowledgements independent of queued AI work.
+    let setup_slots = Arc::new(tokio::sync::Semaphore::new(16));
     info!("discord gateway connecting");
 
     while let Some(item) = shard.next_event(EventTypeFlags::all()).await {
@@ -75,6 +78,14 @@ pub async fn run(state: AppState) -> AppResult<()> {
                     .bot_user_id
                     .write()
                     .expect("bot_user_id lock poisoned") = Some(ready.user.id);
+                if let Some(client) = runtime.state.discord.clone() {
+                    let application = ready.application.id.get();
+                    tokio::spawn(async move {
+                        if client.register_setup(application).await.is_err() {
+                            warn!("discord /setup registration failed");
+                        }
+                    });
+                }
                 info!(bot_id = %ready.user.id, "discord gateway ready");
             }
             Event::GuildCreate(guild_create) => match *guild_create {
@@ -94,6 +105,19 @@ pub async fn run(state: AppState) -> AppResult<()> {
             Event::RoleCreate(e) => runtime.permissions.upsert_role(e.guild_id, &e.role),
             Event::RoleUpdate(e) => runtime.permissions.upsert_role(e.guild_id, &e.role),
             Event::RoleDelete(e) => runtime.permissions.remove_role(e.guild_id, e.role_id),
+            Event::InteractionCreate(event) => {
+                let Ok(slot) = setup_slots.clone().try_acquire_owned() else {
+                    warn!("discord setup busy");
+                    continue;
+                };
+                let job = Arc::clone(&runtime);
+                tokio::spawn(async move {
+                    let _slot = slot;
+                    if interactions::handle(&job, &event).await.is_err() {
+                        warn!("discord interaction failed");
+                    }
+                });
+            }
             Event::MessageCreate(message_create) => {
                 use crate::core::work::Kind;
                 let msg = message_create.0;

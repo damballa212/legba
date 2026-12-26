@@ -1,4 +1,6 @@
 mod commands;
+mod polling;
+pub use polling::poll;
 #[cfg(test)]
 mod regression;
 
@@ -18,11 +20,12 @@ use crate::{
     core::{
         chat::{ChatResponse, answer_term, answer_with_search, lang_flag, question_term},
         errors::AppError,
+        link::{self, Target},
         telegram::{
             InboundTelegramContent, InboundTelegramMessage, TELEGRAM_WEBHOOK_SECRET_HEADER,
             TelegramSendMessageRequest, TelegramUpdate, chat_config, client::TelegramClient,
-            extract_inbound_message, format_compact_translation, is_chat_allowed,
-            telegram_context_id, verify_webhook_secret,
+            extract_inbound_message, format_compact_translation, telegram_context_id,
+            verify_webhook_secret,
         },
         translation::{TranslationPlatform, TranslationSourceType, service},
         voice::{self, AudioInput},
@@ -82,31 +85,36 @@ pub async fn telegram_webhook(
         .and_then(|value| value.to_str().ok());
     verify_webhook_secret(header_value, &expected_secret).map_err(AppErrorResponse)?;
 
-    let Some(inbound) = extract_inbound_message(&update, state.telegram_bot_username.as_deref())
-    else {
-        return Ok((StatusCode::OK, Json(json!({ "ok": true, "ignored": true }))));
-    };
-
-    if !is_chat_allowed(
-        inbound.chat_id,
-        &state.config.telegram_allowed_chat_ids,
-        state.config.telegram_allow_all_chats,
-    ) {
-        return Err(AppErrorResponse(AppError::Unauthorized(format!(
-            "Telegram chat {} is not allowed",
-            inbound.chat_id
-        ))));
-    }
-
     if state.config.telegram_bot_token.is_none() {
         return Err(AppErrorResponse(AppError::Config(
             "TELEGRAM_BOT_TOKEN is required".to_owned(),
         )));
     }
 
+    match enqueue(&state, &update) {
+        Admission::Ignored => Ok((StatusCode::OK, Json(json!({"ok":true,"ignored":true})))),
+        Admission::Accepted => Ok((StatusCode::OK, Json(json!({"ok":true})))),
+        Admission::Full => Ok((StatusCode::TOO_MANY_REQUESTS, Json(json!({"ok":false})))),
+    }
+}
+
+enum Admission {
+    Ignored,
+    Accepted,
+    Full,
+}
+
+fn enqueue(state: &AppState, update: &TelegramUpdate) -> Admission {
+    let Some(inbound) = extract_inbound_message(update, state.telegram_bot_username.as_deref())
+    else {
+        return Admission::Ignored;
+    };
+
     use crate::core::work::Kind;
     let kind = match &inbound.content {
-        InboundTelegramContent::Text(_) => Kind::Translation,
+        InboundTelegramContent::Text(_)
+        | InboundTelegramContent::Setup { .. }
+        | InboundTelegramContent::Callback { .. } => Kind::Translation,
         InboundTelegramContent::Voice { .. } => Kind::Voice,
         InboundTelegramContent::Mention(_) => Kind::Mention,
     };
@@ -122,10 +130,9 @@ pub async fn telegram_webhook(
             }
         },
     ) {
-        return Ok((StatusCode::TOO_MANY_REQUESTS, Json(json!({"ok":false}))));
+        return Admission::Full;
     }
-
-    Ok((StatusCode::OK, Json(json!({ "ok": true }))))
+    Admission::Accepted
 }
 
 async fn process_inbound_message(
@@ -150,24 +157,113 @@ async fn process_inbound_message(
     process_with_client(state, inbound, telegram).await
 }
 
+async fn administrator(client: &TelegramClient, inbound: &InboundTelegramMessage) -> bool {
+    if inbound.chat_id > 0 {
+        return inbound.chat_id == inbound.user_id;
+    }
+    client
+        .is_admin(inbound.chat_id, inbound.user_id)
+        .await
+        .unwrap_or(false)
+}
+
+async fn setup_menu(
+    pool: &sqlx::PgPool,
+    config: &crate::core::config::AppConfig,
+    inbound: &InboundTelegramMessage,
+    telegram: &TelegramClient,
+) -> Result<(), AppError> {
+    let context_id = inbound.context_id();
+    let target = Target::Telegram(inbound.chat_id);
+    let (action, code, message_key) = match &inbound.content {
+        InboundTelegramContent::Setup { code } => {
+            ("home", code.as_deref(), inbound.message_id.to_string())
+        }
+        InboundTelegramContent::Callback { id, action } => {
+            (action.as_str(), None, format!("callback:{id}"))
+        }
+        _ => return Ok(()),
+    };
+
+    let Some(claim) = crate::core::delivery::claim(pool, &context_id, &message_key).await? else {
+        return Ok(());
+    };
+    if !claim.begin_send().await? {
+        return Ok(());
+    }
+    let admin = administrator(telegram, inbound).await;
+    let menu = link::menu(pool, &target, &context_id, config, admin, action, code).await?;
+    let rows: Vec<Vec<Value>> = menu
+        .rows
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|button| json!({"text":button.label,"callback_data":button.action}))
+                .collect()
+        })
+        .collect();
+    let markup = json!({"inline_keyboard":rows});
+    let result = if let InboundTelegramContent::Callback { id, .. } = &inbound.content {
+        // A denied or expired click belongs to the clicker, never replace
+        // the shared menu with their error message.
+        if !admin || (rows.is_empty() && !menu.unlinked) {
+            telegram.acknowledge(id, Some(&menu.text)).await
+        } else {
+            if telegram.acknowledge(id, None).await.is_err() {
+                warn!("Could not acknowledge Telegram callback");
+            }
+            telegram
+                .edit_menu(inbound.chat_id, inbound.message_id, &menu.text, markup)
+                .await
+        }
+    } else {
+        let mut payload = reply(inbound, menu.text);
+        payload.reply_markup = (!rows.is_empty()).then_some(markup);
+        telegram.send_message(payload).await
+    };
+    claim.finish(result.is_ok()).await?;
+    result
+}
+
 async fn process_with_client(
-    state: AppState,
+    mut state: AppState,
     mut inbound: InboundTelegramMessage,
     telegram: TelegramClient,
 ) -> Result<(), AppError> {
     let started_at = Instant::now();
-    let defaults = (
-        state.config.telegram_default_lang_a.as_str(),
-        state.config.telegram_default_lang_b.as_str(),
-    );
     let context_id = inbound.context_id();
+    let target = Target::Telegram(inbound.chat_id);
+    let Some(pool) = state.db.as_ref() else {
+        return Ok(());
+    };
+    if matches!(
+        inbound.content,
+        InboundTelegramContent::Setup { .. } | InboundTelegramContent::Callback { .. }
+    ) {
+        return setup_menu(pool, &state.config, &inbound, &telegram).await;
+    }
 
-    if let InboundTelegramContent::Text(text) = &inbound.content
-        && let Some(rest) = crate::core::commands::command_body(text)
-    {
-        let Some(pool) = state.db.as_ref() else {
-            return Ok(());
-        };
+    let command = match &inbound.content {
+        InboundTelegramContent::Text(text) => crate::core::commands::command_body(text),
+        _ => None,
+    };
+    let Some(config) = link::access(pool, &target, &context_id, &state.config).await? else {
+        if command.is_some()
+            && let Some(claim) =
+                crate::core::delivery::claim(pool, &context_id, &inbound.message_id.to_string())
+                    .await?
+        {
+            deliver(
+                &claim,
+                telegram.send_message(reply(&inbound, "Quip · /setup".into())),
+            )
+            .await?;
+        }
+        return Ok(());
+    };
+    state.config = config;
+
+    if let Some(rest) = command {
         let Some(claim) =
             crate::core::delivery::claim(pool, &context_id, &inbound.message_id.to_string())
                 .await?
@@ -177,14 +273,12 @@ async fn process_with_client(
         if !claim.begin_send().await? {
             return Ok(());
         }
+        let admin = administrator(&telegram, &inbound).await;
         let command_reply = match crate::core::preferences::command(
             pool,
             &context_id,
             &inbound.user_id.to_string(),
-            state
-                .config
-                .telegram_admin_user_ids
-                .contains(&inbound.user_id),
+            admin,
             state
                 .config
                 .history_enabled
@@ -194,17 +288,7 @@ async fn process_with_client(
         .await
         {
             Some(reply) => reply,
-            None => {
-                commands::dispatch(
-                    state.db.as_ref(),
-                    inbound.chat_id,
-                    inbound.user_id,
-                    &state.config.telegram_admin_user_ids,
-                    defaults,
-                    rest.trim(),
-                )
-                .await
-            }
+            None => commands::dispatch(pool, inbound.chat_id, admin, rest.trim()).await,
         };
         let result = telegram.send_message(reply(&inbound, command_reply)).await;
         claim.finish(result.is_ok()).await?;
@@ -215,16 +299,13 @@ async fn process_with_client(
     if !state.config.ai_enabled {
         return Ok(());
     }
-    let Some(pool) = state.db.as_ref() else {
-        return Ok(());
-    };
     let (lang_a, lang_b, search) = if matches!(&inbound.content, InboundTelegramContent::Mention(_))
     {
         let Some(langs) = crate::core::preferences::mention_languages(
             pool,
             &context_id,
             None,
-            Some((inbound.chat_id, defaults.0, defaults.1)),
+            Some(inbound.chat_id),
         )
         .await?
         else {
@@ -243,8 +324,7 @@ async fn process_with_client(
         }
         match chat_config::get(pool, inbound.chat_id).await? {
             Some(c) if c.translation_enabled => (c.lang_a, c.lang_b, false),
-            Some(_) => return Ok(()),
-            None => (defaults.0.into(), defaults.1.into(), false),
+            _ => return Ok(()),
         }
     };
     let Some(claim) =
@@ -267,6 +347,9 @@ async fn process_with_client(
     };
     let processed: Result<(), AppError> = async {
         match &inbound.content {
+            InboundTelegramContent::Setup { .. } | InboundTelegramContent::Callback { .. } => {
+                return Ok(());
+            }
             InboundTelegramContent::Text(text) => {
                 let req = translate(text.clone(), TranslationSourceType::Text);
                 let result = service::translate(&state.config, state.db.as_ref(), &req).await?;
@@ -432,8 +515,6 @@ mod tests {
             .await;
         let config = AppConfig::from_pairs([
             ("DATABASE_URL", "unused"),
-            ("TELEGRAM_ADMIN_USER_IDS", "7"),
-            ("TELEGRAM_DEFAULT_LANG_B", "en"),
             ("AI_ENABLED", "true"),
             ("TRANSLATION_BASE_URL", server.uri().as_str()),
             ("TRANSLATION_API_KEY", "fixture"),
@@ -443,6 +524,14 @@ mod tests {
         let state = AppState::new(config, pool.clone(), None).unwrap();
         let telegram = TelegramClient::mock(server.uri());
         let chat_id = -(uuid::Uuid::new_v4().as_u128() as i64).saturating_abs();
+        link::allow_fixture(&pool, &Target::Telegram(chat_id)).await;
+        chat_config::upsert(&pool, chat_id, "es", "en")
+            .await
+            .unwrap();
+        Mock::given(path("/botfixture/getChatAdministrators"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok":true,"result":[{"status":"administrator","user":{"id":7,"first_name":"Demo","is_bot":false}}]})))
+            .expect(4)
+            .mount(&server).await;
         for (message_id, content) in [
             (1, Text("!quip help".into())),
             (2, Mention("hello?".into())),

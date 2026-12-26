@@ -132,6 +132,9 @@ async fn mention_read_requires_the_correct_community_and_both_switches() {
     let key = discord("guild", &id);
     let chat = -((Uuid::new_v4().as_u128() % 1_000_000_000_000) as i64);
     let tg = telegram_context_id(chat);
+    legba::core::telegram::chat_config::upsert(&pool, chat, "es", "en")
+        .await
+        .unwrap();
     for scope in [&tg, &key] {
         command(&pool, scope, "1", true, None, "assistant on")
             .await
@@ -163,7 +166,7 @@ async fn mention_read_requires_the_correct_community_and_both_switches() {
         "ja"
     );
     assert_eq!(
-        mention_languages(&pool, &tg, None, Some((chat, "es", "en")))
+        mention_languages(&pool, &tg, None, Some(chat))
             .await
             .unwrap()
             .unwrap()
@@ -186,22 +189,20 @@ async fn telegram_topics_share_the_pair_but_require_separate_opt_ins_and_speaker
             .await
             .unwrap();
     }
-    let defaults = Some((chat, "es", "en"));
+    let target = Some(chat);
     assert_eq!(
-        mention_languages(&db, &topic, None, defaults)
-            .await
-            .unwrap(),
+        mention_languages(&db, &topic, None, target).await.unwrap(),
         Some(("es".into(), "ja".into(), true))
     );
     assert!(
-        mention_languages(&db, &topic, None, Some((chat - 1, "es", "en")))
+        mention_languages(&db, &topic, None, Some(chat - 1))
             .await
             .unwrap()
             .is_none()
     );
     for channel in [&root, &other] {
         assert!(
-            mention_languages(&db, channel, None, defaults)
+            mention_languages(&db, channel, None, target)
                 .await
                 .unwrap()
                 .is_none()

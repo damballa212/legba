@@ -137,7 +137,8 @@ async fn purge_removes_only_expired_translation_records() {
                 ALTER TABLE pg_temp.translation_history ALTER COLUMN id SET DEFAULT nextval('pg_temp.test_history_id');
                 CREATE TEMP TABLE translation_speakers (LIKE public.translation_speakers INCLUDING ALL);
                 CREATE TEMP TABLE translation_events (LIKE public.translation_events INCLUDING ALL);
-                SET search_path = pg_temp;
+                CREATE TEMP TABLE quip_links (LIKE public.quip_links INCLUDING ALL);
+                SET search_path = pg_temp, public;
             ").await?;
             Ok(())
         }))

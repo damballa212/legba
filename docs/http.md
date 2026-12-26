@@ -1,13 +1,13 @@
 # HTTP reference
 
-Quip serves one [router](../src/app/router.rs). Keep operator routes private. For Telegram, forward only the webhook over HTTPS. Leave secrets out of URLs and logs.
+Quip serves one [router](../src/app/router.rs). Keep operator routes private. Telegram polling requires no inbound endpoint. Only forward the webhook for legacy installations. Leave secrets out of URLs and logs.
 
 ## Health and webhook
 
 | Method and path | Access | Result |
 | --- | --- | --- |
 | GET /health | Public | HTTP liveness only. Returns `{"status":"ok","service":"legba"}`. |
-| POST /telegram/webhook | Telegram token and secret configured, valid `X-Telegram-Bot-Api-Secret-Token`, permitted chat for accepted messages | Telegram update. HTTP 200 can mean ignored or enqueued. HTTP 429 means the queue was full. See [setup](telegram-implementation.md). |
+| POST /telegram/webhook | Telegram token and secret configured, valid `X-Telegram-Bot-Api-Secret-Token`, link required for translation | Telegram update. HTTP 200 can mean ignored or enqueued. HTTP 429 means the queue was full. See [setup](telegram-implementation.md). |
 
 ## Translation and questions
 

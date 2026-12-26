@@ -14,7 +14,6 @@ pub async fn dispatch(
     guild_id: &str,
     channel_id: &str,
     rest: &str,
-    defaults: (&str, &str),
 ) -> String {
     let locale = Locale::from_command(rest);
     let (command, args) = match locale.parse(rest, is_admin) {
@@ -31,7 +30,7 @@ pub async fn dispatch(
     };
     match command {
         Subcommand::Activate => {
-            let (a, b, extras) = match languages(locale, &args, defaults) {
+            let (a, b, extras) = match languages(locale, &args) {
                 Ok(languages) => languages,
                 Err(reply) => return reply,
             };
@@ -85,13 +84,8 @@ fn current_channel_args<'a>(
     Some(rest)
 }
 
-fn languages(
-    locale: Locale,
-    args: &[&str],
-    defaults: (&str, &str),
-) -> Result<(String, String, Vec<String>), String> {
+fn languages(locale: Locale, args: &[&str]) -> Result<(String, String, Vec<String>), String> {
     let (a, b, rest) = match args {
-        [] => (defaults.0, defaults.1, &[][..]),
         [a, b, rest @ ..] => (*a, *b, rest),
         _ => return Err(locale.usage()),
     };
@@ -130,19 +124,15 @@ mod tests {
     use crate::core::commands::{authorized, normalize_root, normalize_subcommand};
 
     #[test]
-    fn activation_defaults_only_when_both_languages_are_omitted() {
-        let defaults = ("en", "fr");
-        assert_eq!(
-            languages(Locale::English, &[], defaults),
-            Ok(("en".into(), "fr".into(), vec![]))
-        );
-        assert!(languages(Locale::Spanish, &["es"], defaults).is_err());
+    fn activation_requires_an_explicit_pair() {
+        assert!(languages(Locale::English, &[]).is_err());
+        assert!(languages(Locale::Spanish, &["es"]).is_err());
         let explicit = ["es", "ja", "Russian", "ru", "Spanish"];
         assert_eq!(
-            languages(Locale::English, &explicit, defaults),
+            languages(Locale::English, &explicit),
             Ok(("es".into(), "ja".into(), vec!["ru".into()]))
         );
-        assert!(languages(Locale::English, &["es", "ja", "zz"], defaults).is_err());
+        assert!(languages(Locale::English, &["es", "ja", "zz"]).is_err());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use legba::core::telegram::{
     InboundTelegramContent, TelegramSendMessageRequest, TelegramUpdate, extract_inbound_message,
-    format_compact_translation, is_chat_allowed, verify_webhook_secret,
+    format_compact_translation, verify_webhook_secret,
 };
 
 #[test]
@@ -150,24 +150,77 @@ fn webhook_secret_requires_exact_match() {
 }
 
 #[test]
-fn allowed_chat_ids_parse_and_match_optional_allowlist() {
-    let parse = |ids: &str| {
-        legba::core::config::AppConfig::from_pairs([
-            ("DATABASE_URL", "unused"),
-            ("TELEGRAM_ALLOWED_CHAT_IDS", ids),
-        ])
-        .map(|config| config.telegram_allowed_chat_ids)
+fn setup_is_scoped_to_this_bot_and_verifiable_humans() {
+    let extract = |text: &str, anonymous: bool| {
+        let update = serde_json::from_value(serde_json::json!({
+            "update_id": 1, "message": {
+                "message_id": 77, "chat":{"id":-42,"type":"supergroup"},
+                "from":{"id":7,"is_bot":false,"first_name":"Demo"},
+                "sender_chat": if anonymous {Some(serde_json::json!({"id":-42,"type":"supergroup"}))} else {None},
+                "text":text
+            }
+        })).unwrap();
+        extract_inbound_message(&update, Some("QuipBot")).map(|m| m.content)
     };
-    assert!(parse("42,invalid").is_err());
-    let allowlist = parse(" -1000000000001,42 ").expect("valid allowlist");
+    assert_eq!(
+        extract("/start@quipbot a-B_3", false),
+        Some(InboundTelegramContent::Setup {
+            code: Some("a-B_3".into())
+        })
+    );
+    assert_eq!(
+        extract("/setup", false),
+        Some(InboundTelegramContent::Setup { code: None })
+    );
+    for text in [
+        "/start@otherBot abc",
+        "/start a b",
+        "/help",
+        "/start https://invalid",
+    ] {
+        assert_eq!(extract(text, false), None);
+    }
+    assert_eq!(extract("/start", true), None);
+}
 
-    assert!(is_chat_allowed(-1000000000001, &allowlist, false));
-    assert!(is_chat_allowed(42, &allowlist, false));
-    assert!(!is_chat_allowed(99, &allowlist, false));
-
-    let empty = parse("").expect("empty allowlist is valid");
-    assert!(!is_chat_allowed(99, &empty, false));
-    assert!(is_chat_allowed(99, &empty, true));
+#[test]
+fn callback_uses_clicker_and_message_context() {
+    let mut update: TelegramUpdate = serde_json::from_value(serde_json::json!({
+        "update_id":2,
+        "callback_query":{
+            "id":"button", "data":"q:home",
+            "from":{"id":9,"is_bot":false,"first_name":"Clicker"},
+            "message":{"message_id":23,"is_topic_message":true,"message_thread_id":44,
+                "from":{"id":7,"is_bot":true,"first_name":"Quip"},
+                "reply_markup":{"inline_keyboard":[[{"text":"Quip","callback_data":"q:home"}]]},
+                "chat":{"id":-42,"type":"supergroup"}}
+        }
+    }))
+    .unwrap();
+    let inbound = extract_inbound_message(&update, None).unwrap();
+    assert_eq!(inbound.user_id, 9);
+    assert_eq!(inbound.context_id(), "telegram:-42:topic:44");
+    assert_eq!(
+        inbound.content,
+        InboundTelegramContent::Callback {
+            id: "button".into(),
+            action: "q:home".into()
+        }
+    );
+    update.callback_query.as_mut().unwrap().data = Some("q:forged:remove".into());
+    assert!(extract_inbound_message(&update, None).is_none());
+    update.callback_query.as_mut().unwrap().data = Some("q:home".into());
+    let chat = &mut update
+        .callback_query
+        .as_mut()
+        .unwrap()
+        .message
+        .as_mut()
+        .unwrap()
+        .chat;
+    chat.chat_type = "private".into();
+    chat.id = 7;
+    assert!(extract_inbound_message(&update, None).is_none());
 }
 
 #[test]
@@ -249,6 +302,9 @@ fn only_explicit_topics_scope_voice_captions() {
     );
     message["message_thread_id"] = 10.into();
     assert_ne!(topic.context_id(), extract(&message).unwrap().context_id());
+    message["caption"] = "  /start private-code".into();
+    assert!(extract(&message).is_none());
+    message["caption"] = "caption".into();
     message["message_thread_id"] = serde_json::Value::Null;
     assert!(extract(&message).is_none());
 }

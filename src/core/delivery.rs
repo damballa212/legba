@@ -74,9 +74,9 @@ pub async fn purge(pool: &PgPool, days: u32) -> AppResult<()> {
     }
     sqlx::query(
         "DELETE FROM message_delivery
-         WHERE updated_at <= statement_timestamp() - $1 * interval '24 hours'",
+         WHERE updated_at <= statement_timestamp() - quip_retention_days(channel_id,$1) * interval '24 hours'",
     )
-    .bind(f64::from(days))
+    .bind(days as i32)
     .execute(pool)
     .await?;
     Ok(())

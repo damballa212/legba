@@ -14,8 +14,6 @@ pub struct AppConfig {
     pub database_url: SecretString,
     pub discord_bot_token: Option<SecretString>,
     pub discord_gateway_enabled: bool,
-    pub discord_default_lang_a: String,
-    pub discord_default_lang_b: String,
     pub api_admin_token: Option<SecretString>,
     pub rust_log: String,
     pub openai_api_key: Option<SecretString>,
@@ -48,11 +46,6 @@ pub struct AppConfig {
     pub telegram_webhook_secret: Option<SecretString>,
     pub history_enabled: bool,
     pub retention_days: u32,
-    pub telegram_admin_user_ids: Vec<i64>,
-    pub telegram_allowed_chat_ids: Vec<i64>,
-    pub telegram_default_lang_a: String,
-    pub telegram_default_lang_b: String,
-    pub telegram_allow_all_chats: bool,
 }
 
 impl AppConfig {
@@ -195,26 +188,11 @@ impl AppConfig {
         let tavily_api_key = setting("TAVILY_API_KEY").map(SecretString::new);
         let telegram_bot_token = setting("TELEGRAM_BOT_TOKEN").map(SecretString::new);
         let telegram_webhook_secret = setting("TELEGRAM_WEBHOOK_SECRET").map(SecretString::new);
-        if telegram_bot_token.is_some() != telegram_webhook_secret.is_some() {
+        if telegram_bot_token.is_none() && telegram_webhook_secret.is_some() {
             return Err(AppError::Config(
-                "Set TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET together".to_owned(),
+                "TELEGRAM_WEBHOOK_SECRET requires TELEGRAM_BOT_TOKEN".to_owned(),
             ));
         }
-        let defaults = |platform: &str, second: &str| {
-            let a = format!("{platform}_DEFAULT_LANG_A");
-            let b = format!("{platform}_DEFAULT_LANG_B");
-            crate::core::translation::service::validate_langs(
-                setting(&a).as_deref().unwrap_or("es"),
-                setting(&b).as_deref().unwrap_or(second),
-                &[],
-            )
-            .map(|(a, b, _)| (a, b))
-            .map_err(|_| {
-                AppError::Config(format!("{a} and {b} must be distinct supported languages"))
-            })
-        };
-        let (discord_default_lang_a, discord_default_lang_b) = defaults("DISCORD", "ja")?;
-        let (telegram_default_lang_a, telegram_default_lang_b) = defaults("TELEGRAM", "ru")?;
         let mut tts_voices = HashMap::new();
         if let Some(raw) = setting("TTS_VOICES") {
             let invalid = || {
@@ -235,13 +213,6 @@ impl AppConfig {
                 }
             }
         }
-        let telegram_allow_all_chats = flag("TELEGRAM_ALLOW_ALL_CHATS", false)?;
-        let telegram_allowed_chat_ids = values
-            .get("TELEGRAM_ALLOWED_CHAT_IDS")
-            .map(|raw| parse_chat_ids(raw))
-            .transpose()?
-            .unwrap_or_default();
-
         let history_enabled = flag("HISTORY_ENABLED", false)?;
         let retention_days = values
             .get("RETENTION_DAYS")
@@ -253,24 +224,14 @@ impl AppConfig {
             .ok_or_else(|| {
                 AppError::Config("RETENTION_DAYS must be between 1 and 365".to_owned())
             })?;
-        let telegram_admin_user_ids = values
-            .get("TELEGRAM_ADMIN_USER_IDS")
-            .map(|raw| parse_chat_ids(raw))
-            .transpose()
-            .map_err(|_| AppError::Config("invalid TELEGRAM_ADMIN_USER_IDS".to_owned()))?
-            .unwrap_or_default();
-
         Ok(Self {
             history_enabled,
             retention_days,
-            telegram_admin_user_ids,
             app_host,
             app_port,
             database_url,
             discord_bot_token,
             discord_gateway_enabled,
-            discord_default_lang_a,
-            discord_default_lang_b,
             tts_voice: setting("TTS_VOICE"),
             tts_voices,
             api_admin_token,
@@ -296,10 +257,6 @@ impl AppConfig {
             tavily_api_key,
             telegram_bot_token,
             telegram_webhook_secret,
-            telegram_allowed_chat_ids,
-            telegram_default_lang_a,
-            telegram_default_lang_b,
-            telegram_allow_all_chats,
         })
     }
 
@@ -358,6 +315,48 @@ impl AppConfig {
         )
     }
 
+    pub(crate) fn override_voice(&mut self, voice: String) {
+        self.tts_voices.clear();
+        self.tts_voice = Some(voice);
+    }
+
+    // Only operator-provisioned routes are selectable. Never move a credential
+    // to a new origin implicitly when changing the text model.
+    pub(crate) fn select_engine(&mut self, engine: &str) {
+        if engine == "auto" {
+            return;
+        }
+        if engine != "primary" {
+            let (model, url, key) = if engine == "second" {
+                (
+                    &self.translation_fallback_model,
+                    &self.translation_fallback_base_url,
+                    &self.translation_fallback_api_key,
+                )
+            } else {
+                (
+                    &self.translation_fallback2_model,
+                    &self.translation_fallback2_base_url,
+                    &self.translation_fallback2_api_key,
+                )
+            };
+            let Some((model, key)) = model
+                .clone()
+                .zip(self.fallback_key(url, key.as_ref()).cloned())
+            else {
+                self.ai_enabled = false;
+                return;
+            };
+            self.whisper_api_key = self.whisper_credentials().map(|x| x.0.clone());
+            self.tts_api_key = self.tts_credentials().map(|x| x.0.clone());
+            self.translation_base_url = url.clone();
+            self.translation_model = model;
+            self.translation_api_key = Some(key);
+        }
+        self.translation_fallback_model = None;
+        self.translation_fallback2_model = None;
+    }
+
     pub fn server_addr(&self) -> SocketAddr {
         SocketAddr::new(self.app_host, self.app_port)
     }
@@ -387,17 +386,6 @@ fn provider_key<'a, const N: usize>(
             (provider_url(source)?.origin() == origin).then_some(key)
         })
     })
-}
-
-fn parse_chat_ids(raw: &str) -> AppResult<Vec<i64>> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            part.parse::<i64>()
-                .map_err(|_| AppError::Config("invalid TELEGRAM_ALLOWED_CHAT_IDS".to_owned()))
-        })
-        .collect()
 }
 
 #[derive(Clone, Eq, PartialEq)]

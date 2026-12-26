@@ -2,8 +2,7 @@
 
 New conversations use neutral language and preserve the speaker's register.
 The migration assigns `legacy` once to each saved Discord channel (including
-disabled channels) and Telegram chat. A chat using implicit defaults has no
-saved configuration and stays neutral. Existing settings are untouched. Explicit Telegram forum topics start neutral and do not inherit a saved chat profile or glossary.
+disabled channels) and Telegram chat. A previously unconfigured chat starts neutral. Existing settings are untouched. Explicit Telegram forum topics start neutral and do not inherit a saved chat profile or glossary.
 
 Administrators can inspect and change settings in the current conversation.
 Both command names and actions below are supported.

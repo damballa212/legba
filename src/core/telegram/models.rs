@@ -4,12 +4,23 @@ use serde::{Deserialize, Serialize};
 pub struct TelegramUpdate {
     pub update_id: i64,
     pub message: Option<TelegramMessage>,
+    pub callback_query: Option<TelegramCallback>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TelegramCallback {
+    pub id: String,
+    pub from: TelegramUser,
+    pub data: Option<String>,
+    pub message: Option<TelegramMessage>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TelegramMessage {
     pub message_id: i64,
     pub from: Option<TelegramUser>,
+    pub sender_chat: Option<TelegramChat>,
+    pub reply_markup: Option<TelegramKeyboard>,
     pub chat: TelegramChat,
     pub date: Option<i64>,
     pub text: Option<String>,
@@ -17,6 +28,16 @@ pub struct TelegramMessage {
     pub message_thread_id: Option<i64>,
     pub is_topic_message: Option<bool>,
     pub voice: Option<TelegramVoice>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TelegramKeyboard {
+    pub inline_keyboard: Vec<Vec<TelegramButton>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TelegramButton {
+    pub callback_data: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -47,6 +68,13 @@ pub struct TelegramVoice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboundTelegramContent {
     Text(String),
+    Setup {
+        code: Option<String>,
+    },
+    Callback {
+        id: String,
+        action: String,
+    },
     Voice {
         caption: Option<String>,
         file_id: String,
@@ -96,6 +124,8 @@ pub struct TelegramSendMessageRequest {
     pub message_thread_id: Option<i64>,
     pub text: String,
     pub disable_notification: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_markup: Option<serde_json::Value>,
     pub reply_parameters: TelegramReplyParameters,
 }
 
@@ -106,6 +136,7 @@ impl TelegramSendMessageRequest {
             message_thread_id: None,
             text: text.into(),
             disable_notification: true,
+            reply_markup: None,
             reply_parameters: TelegramReplyParameters { message_id },
         }
     }

@@ -49,9 +49,36 @@ pub fn extract_inbound_message(
     update: &TelegramUpdate,
     bot_username: Option<&str>,
 ) -> Option<InboundTelegramMessage> {
-    let message = update.message.as_ref()?;
-    let user = message.from.as_ref()?;
-    if user.is_bot {
+    if update.callback_query.is_some() && update.message.is_some() {
+        return None;
+    }
+    let callback = update.callback_query.as_ref();
+    let (message, user) = match callback {
+        Some(query) => (query.message.as_ref()?, &query.from),
+        None => {
+            let message = update.message.as_ref()?;
+            if message.sender_chat.is_some() {
+                // Anonymous admins and channel posts have no verifiable human actor.
+                return None;
+            }
+            (message, message.from.as_ref()?)
+        }
+    };
+    let valid_chat = match message.chat.chat_type.as_str() {
+        "private" => message.chat.id == user.id,
+        "group" | "supergroup" => message.chat.id < 0,
+        _ => false,
+    };
+    if !valid_chat || user.id <= 0 || user.is_bot || message.message_id <= 0 {
+        return None;
+    }
+    // Captions never run commands. Never forward slash commands (including
+    // invite payloads) as ordinary text or as part of an audio transcript.
+    if message
+        .caption
+        .as_deref()
+        .is_some_and(|s| s.trim_start().starts_with('/'))
+    {
         return None;
     }
 
@@ -62,18 +89,44 @@ pub fn extract_inbound_message(
         .cloned()
         .unwrap_or_else(|| user.first_name.clone());
 
-    let content = if let Some(text) = message.text.as_ref().map(|text| text.trim()) {
-        if text.is_empty() || text.starts_with('/') {
+    let content = if let Some(query) = callback {
+        let action = query.data.as_ref()?;
+        // A client can submit data that is not on the displayed keyboard.
+        if !action.starts_with("q:")
+            || action.len() > 64
+            || query.id.is_empty()
+            || query.id.len() > 100
+            || message.date == Some(0)
+            || !message.from.as_ref().is_some_and(|user| user.is_bot)
+            || !message.reply_markup.as_ref().is_some_and(|keyboard| {
+                keyboard
+                    .inline_keyboard
+                    .iter()
+                    .flatten()
+                    .any(|button| button.callback_data.as_ref() == Some(action))
+            })
+        {
             return None;
         }
-        match bot_username.and_then(|username| strip_mention(text, username)) {
-            Some(question) => {
-                if question.is_empty() {
-                    return None;
+        InboundTelegramContent::Callback {
+            id: query.id.clone(),
+            action: action.clone(),
+        }
+    } else if let Some(text) = message.text.as_ref().map(|text| text.trim()) {
+        if text.starts_with('/') {
+            setup_command(text, bot_username)?
+        } else if text.is_empty() {
+            return None;
+        } else {
+            match bot_username.and_then(|username| strip_mention(text, username)) {
+                Some(question) => {
+                    if question.is_empty() {
+                        return None;
+                    }
+                    InboundTelegramContent::Mention(question)
                 }
-                InboundTelegramContent::Mention(question)
+                _ => InboundTelegramContent::Text(text.to_owned()),
             }
-            _ => InboundTelegramContent::Text(text.to_owned()),
         }
     } else {
         let voice = message.voice.as_ref()?;
@@ -96,6 +149,32 @@ pub fn extract_inbound_message(
         user_id: user.id,
         display_name,
         content,
+    })
+}
+
+fn setup_command(text: &str, username: Option<&str>) -> Option<InboundTelegramContent> {
+    let mut parts = text.split_whitespace();
+    let mut command = parts.next()?.splitn(2, '@');
+    let name = command.next()?;
+    if let Some(target) = command.next()
+        && !target.eq_ignore_ascii_case(username?)
+    {
+        return None;
+    }
+    let code = parts.next();
+    if !matches!(name, "/start" | "/setup")
+        || parts.next().is_some()
+        || code.is_some_and(|s| {
+            s.len() > 64
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+    {
+        return None;
+    }
+    Some(InboundTelegramContent::Setup {
+        code: code.map(str::to_owned),
     })
 }
 
@@ -129,10 +208,6 @@ pub fn verify_webhook_secret(header_value: Option<&str>, expected_secret: &str) 
             "missing or invalid Telegram webhook secret".to_owned(),
         )),
     }
-}
-
-pub fn is_chat_allowed(chat_id: i64, allowed_chat_ids: &[i64], allow_all: bool) -> bool {
-    allow_all || allowed_chat_ids.contains(&chat_id)
 }
 
 pub fn telegram_context_id(chat_id: i64) -> String {

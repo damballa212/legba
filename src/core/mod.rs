@@ -9,6 +9,7 @@ pub mod delivery;
 pub mod discord;
 pub mod errors;
 pub mod languages;
+pub mod link;
 pub mod logging;
 pub mod preferences;
 pub mod profile;

@@ -5,7 +5,7 @@
 ## Candidate changelog
 
 - Discord and Telegram share translation rules and keep the original message. Conversations support a language pair, extra source languages on Discord, [profiles and glossary terms](profiles.md). New conversations default to neutral tone. Previously saved channels and chats can retain a legacy profile.
-- The new `!quip` prefix supports `help` and `ayuda`. The legacy prefix remains available. [Telegram](telegram-implementation.md) supports configurable initial languages and standalone mentions.
+- The new `!quip` prefix supports `help` and `ayuda`. The legacy prefix remains available. Both platforms use [private invitations](setup.md) and `/setup`. Mention answers require active translation.
 - The HTTP transcription endpoints return data to the caller. Optional voice replies remain available inside Discord and Telegram.
 - Mention replies, search, transcription and speech are optional. Voice providers now require explicit endpoint URLs. Cross-origin provider routes require separate keys.
 - Translation history defaults to off. A retention sweep covers conversation records and written reply tracking. A bounded queue limits concurrent work.
@@ -15,13 +15,13 @@
 
 - Review [operations and restore steps](deployment.md). HTTP and the development database now bind to loopback by default. Compose requires `POSTGRES_PASSWORD`. With AI enabled, invalid configured fallback and voice routes stop startup.
 - Discord server management has been removed, including the agent, audits, plans, role and channel changes, and `transcribe-and-post`. Former routes return 404. Remove obsolete build flags and follow the [upgrade notes](deployment.md#upgrading-from-older-builds) for legacy records.
-- Discord now accepts configurable default languages and processes ordinary text alongside the first audio attachment. Telegram translates voice captions and separates explicit [forum topics](telegram-implementation.md#scope-and-limits). Older chat history stays at chat level. Both platforms split long bilingual replies.
+- Administrators choose both languages explicitly. Discord processes ordinary text alongside the first audio attachment. Telegram translates voice captions and separates explicit [forum topics](telegram-implementation.md#scope-and-limits). Older chat history stays at chat level. Both platforms split long bilingual replies.
 - HTTP translation and chat now limit trimmed input to 16 KiB. Check [route contracts](http.md). Rust consumers should review removed helpers, including `ActorContext`, `authorize_operation` and `create_ai_client`, server management modules and changes to Telegram message types before upgrading.
 
 ## Risks and limits
 
 - AI can send content to primary and fallback providers even with history disabled. Local metadata can identify conversations. Older records may contain text. Review [privacy and retention](privacy.md) before changing settings.
-- The [queue](work.md) lives in one process. Restarting loses queued work. Overload can drop Discord events or return HTTP 429 to Telegram. A webhook acknowledgement confirms admission only.
+- The [queue](work.md) lives in one process. Restarting loses queued work. Overload can drop Discord events or delay Telegram polling. Legacy webhooks can return HTTP 429. A webhook acknowledgement confirms admission only.
 - An [uncertain send](delivery.md) suppresses retries even if the reply never arrived. Multipart replies can be incomplete. Voice falls outside written reply tracking.
 - [Language fixtures](language-matrix.md) check routing and validation. They cannot establish translation accuracy. [Local timings](performance.md) exclude live platform and provider delays. Check the [dependency review](dependency-review.md) for outstanding exceptions and target coverage.
 

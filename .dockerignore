@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!Cargo.lock
+!Cargo.toml
+!src
+!src/**
+!migrations
+!migrations/**

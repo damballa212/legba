@@ -1,4 +1,5 @@
 pub mod channel_config;
+mod interactions;
 
 use std::fmt;
 
@@ -13,6 +14,7 @@ pub const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 #[derive(Clone)]
 pub struct DiscordClient {
     http: reqwest::Client,
+    callbacks: reqwest::Client,
     base_url: String,
 }
 
@@ -43,6 +45,12 @@ impl DiscordClient {
 
         Ok(Self {
             http,
+            // Interaction webhooks authenticate with the URL token alone.
+            callbacks: reqwest::Client::builder()
+                .retry(reqwest::retry::never())
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(10))
+                .build()?,
             base_url: DISCORD_API_BASE.to_owned(),
         })
     }

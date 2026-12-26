@@ -1,26 +1,32 @@
 use reqwest::Client;
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::time::Duration;
 
 use crate::core::{
     config::SecretString,
     errors::{AppError, AppResult},
 };
 
-use super::models::{TelegramApiResponse, TelegramFile, TelegramSendMessageRequest, TelegramUser};
+use super::models::{
+    TelegramApiResponse, TelegramFile, TelegramSendMessageRequest, TelegramUpdate, TelegramUser,
+};
+
+#[derive(Deserialize)]
+struct WebhookInfo {
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct Administrator {
+    user: TelegramUser,
+    status: String,
+}
+
+const POLLING_CONFLICT: &str = "Telegram polling blocked. Check for another poller or an active webhook. To keep the webhook, set TELEGRAM_WEBHOOK_SECRET. To switch deliberately, run ./quip telegram --delete-webhook. No webhook was changed.";
 
 const TELEGRAM_API_BASE: &str = "https://api.telegram.org";
 const TELEGRAM_FILE_BASE: &str = "https://api.telegram.org/file";
-
-fn redact_token_from_error(error: &reqwest::Error) -> String {
-    let msg = error.to_string();
-    if let Some(start) = msg.find("/bot")
-        && let Some(end) = msg[start + 4..].find('/')
-    {
-        let token = &msg[start + 4..start + 4 + end];
-        return msg.replace(token, "REDACTED");
-    }
-    msg
-}
 
 #[derive(Clone, Debug)]
 pub struct TelegramClient {
@@ -74,30 +80,107 @@ impl TelegramClient {
         )
     }
 
+    async fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        body: Value,
+    ) -> AppResult<T> {
+        let response = self
+            .http
+            .post(self.method_url(method))
+            .json(&body)
+            .timeout(Duration::from_secs(if method == "getUpdates" {
+                35
+            } else {
+                15
+            }))
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        match response.status().as_u16() {
+            409 if method == "getUpdates" => return Err(AppError::Config(POLLING_CONFLICT.into())),
+            401 | 404 => return Err(AppError::Config("Check TELEGRAM_BOT_TOKEN".into())),
+            _ => {}
+        }
+        parse_telegram_response(crate::core::transport::provider_json(response).await?)
+    }
+
+    pub(crate) async fn check_polling(&self) -> AppResult<()> {
+        let info: WebhookInfo = self.call("getWebhookInfo", json!({})).await?;
+        if !info.url.is_empty() {
+            return Err(AppError::Config(POLLING_CONFLICT.into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn updates(&self, offset: i64) -> AppResult<Vec<TelegramUpdate>> {
+        let updates: Vec<Value> = self.call("getUpdates", json!({
+            "offset":offset, "timeout":25, "limit":10, "allowed_updates":["message","callback_query"]
+        })).await?;
+        updates
+            .into_iter()
+            .map(|item| {
+                // An unsupported message with a valid update ID must not pin the
+                // entire poll batch. Without an ID we cannot safely acknowledge it.
+                let update_id = item["update_id"]
+                    .as_i64()
+                    .filter(|id| *id >= 0)
+                    .ok_or_else(|| AppError::Validation("Invalid Telegram update ID".into()))?;
+                Ok(serde_json::from_value(item).unwrap_or(TelegramUpdate {
+                    update_id,
+                    message: None,
+                    callback_query: None,
+                }))
+            })
+            .collect()
+    }
+
+    pub(crate) async fn is_admin(&self, chat_id: i64, user_id: i64) -> AppResult<bool> {
+        let admins: Vec<Administrator> = self
+            .call("getChatAdministrators", json!({"chat_id":chat_id}))
+            .await?;
+        Ok(admins.iter().any(|admin| {
+            admin.user.id == user_id
+                && !admin.user.is_bot
+                && matches!(admin.status.as_str(), "creator" | "administrator")
+        }))
+    }
+
+    pub(crate) async fn acknowledge(&self, id: &str, notice: Option<&str>) -> AppResult<()> {
+        let mut body = json!({"callback_query_id":id});
+        if let Some(text) = notice {
+            body["text"] = json!(text);
+        }
+        self.call::<bool>("answerCallbackQuery", body).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn edit_menu(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: &str,
+        markup: Value,
+    ) -> AppResult<()> {
+        self.call::<Value>(
+            "editMessageText",
+            json!({
+                "chat_id":chat_id, "message_id":message_id, "text":text, "reply_markup":markup
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Fetch the bot's own user info (id, username). Used to detect when a
     /// group message is addressed to the bot via `@username` mention — the
     /// Telegram equivalent of Discord's `@bot` mention trigger.
     pub async fn get_me(&self) -> AppResult<TelegramUser> {
-        let response = self
-            .http
-            .post(self.method_url("getMe"))
-            .send()
-            .await
-            .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
-
-        parse_telegram_response(response.json::<TelegramApiResponse<TelegramUser>>().await?)
+        self.call("getMe", json!({})).await
     }
 
     pub async fn get_file(&self, file_id: &str) -> AppResult<TelegramFile> {
-        let response = self
-            .http
-            .post(self.method_url("getFile"))
-            .json(&json!({ "file_id": file_id }))
-            .send()
-            .await
-            .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
-
-        parse_telegram_response(response.json::<TelegramApiResponse<TelegramFile>>().await?)
+        self.call("getFile", json!({"file_id":file_id})).await
     }
 
     pub async fn download_file(&self, file_path: &str) -> AppResult<Vec<u8>> {
@@ -106,7 +189,7 @@ impl TelegramClient {
             .get(self.file_url(file_path))
             .send()
             .await
-            .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
+            .map_err(reqwest::Error::without_url)?;
         crate::core::audio::read_bounded(response, crate::core::audio::MAX_BYTES).await
     }
 
@@ -135,25 +218,8 @@ impl TelegramClient {
     }
 
     async fn send_part(&self, payload: &TelegramSendMessageRequest) -> AppResult<()> {
-        let response = self
-            .http
-            .post(self.method_url("sendMessage"))
-            .json(payload)
-            .send()
-            .await
-            .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
-
-        if !response.status().is_success() {
-            return Err(AppError::Discord(format!(
-                "Telegram HTTP {}",
-                response.status()
-            )));
-        }
-        parse_telegram_response::<serde_json::Value>(
-            response
-                .json::<TelegramApiResponse<serde_json::Value>>()
-                .await?,
-        )?;
+        self.call::<Value>("sendMessage", serde_json::to_value(payload)?)
+            .await?;
         Ok(())
     }
 
@@ -189,19 +255,9 @@ impl TelegramClient {
             .multipart(form)
             .send()
             .await
-            .map_err(|e| AppError::Discord(redact_token_from_error(&e)))?;
+            .map_err(reqwest::Error::without_url)?;
 
-        if !response.status().is_success() {
-            return Err(AppError::Discord(format!(
-                "Telegram HTTP {}",
-                response.status()
-            )));
-        }
-        parse_telegram_response::<serde_json::Value>(
-            response
-                .json::<TelegramApiResponse<serde_json::Value>>()
-                .await?,
-        )?;
+        parse_telegram_response::<Value>(crate::core::transport::provider_json(response).await?)?;
         Ok(())
     }
 }
@@ -212,11 +268,6 @@ fn parse_telegram_response<T>(response: TelegramApiResponse<T>) -> AppResult<T> 
             .result
             .ok_or_else(|| AppError::Discord("Telegram API returned ok without result".to_owned()))
     } else {
-        Err(AppError::Discord(format!(
-            "Telegram API error: {}",
-            response
-                .description
-                .unwrap_or_else(|| "unknown error".to_owned())
-        )))
+        Err(AppError::Discord("Telegram API request failed".into()))
     }
 }
