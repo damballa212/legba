@@ -123,6 +123,75 @@ fn success(content: &str) -> ResponseTemplate {
 }
 
 #[tokio::test]
+async fn effort_override_only_affects_primary_reasoning_translations() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    for (model, effort, response) in [
+        ("gpt-5", "none", ResponseTemplate::new(503)),
+        (
+            "o3",
+            "low",
+            success(r#"{"translated":"Hola","source_lang":"en"}"#),
+        ),
+        ("gpt-5", "low", success(r#"{"es":"hola","en":"hello"}"#)),
+    ] {
+        Mock::given(method("POST"))
+            .and(body_partial_json(
+                json!({"model":model,"reasoning_effort":effort}),
+            ))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let cfg = config(&[
+        ("AI_BASE_URL", &uri),
+        ("OPENAI_API_KEY", "fixture"),
+        ("TRANSLATION_MODEL", "gpt-5"),
+        ("TRANSLATION_REASONING_EFFORT", "none"),
+        ("TRANSLATION_FALLBACK_MODEL", "o3"),
+    ]);
+    let req = TranslationRequest {
+        text: "Hello".into(),
+        lang_a: "es".into(),
+        lang_b: "en".into(),
+        extra_langs: vec![],
+        channel_id: String::new(),
+        user_id: None,
+        display_name: None,
+        message_id: None,
+        platform: TranslationPlatform::Api,
+        source_type: TranslationSourceType::Text,
+        db_context_timeout: None,
+    };
+    assert_eq!(
+        service::translate(&cfg, None, &req)
+            .await
+            .unwrap()
+            .model_used,
+        "o3"
+    );
+    assert_eq!(
+        answer_bilingual(&cfg, "hello", "es", "en")
+            .await
+            .unwrap()
+            .model_used,
+        "gpt-5"
+    );
+}
+
+#[test]
+fn invalid_effort_is_rejected_at_startup() {
+    assert!(
+        AppConfig::from_pairs([
+            ("DATABASE_URL", "unused"),
+            ("TRANSLATION_REASONING_EFFORT", "unsupported"),
+        ])
+        .is_err()
+    );
+}
+
+#[tokio::test]
 async fn chat_uses_the_configured_fallback_and_keeps_gemini_prefix_on_proxy() {
     let ai = MockServer::start().await;
     let primary = MockServer::start().await;

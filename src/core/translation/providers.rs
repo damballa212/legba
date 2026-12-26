@@ -84,8 +84,9 @@ impl<'a> Providers<'a> {
         lang_a: &str,
         lang_b: &str,
         extra_langs: &[String],
+        effort: &'static str,
     ) -> Result<(ParsedTranslation, String), AppError> {
-        self.run(messages, Task::Translation, |raw| {
+        self.run(messages, Task::Translation(effort), |raw| {
             parse_translation_with_extras(&raw, input, lang_a, lang_b, extra_langs)
                 .map_err(|_| AppError::Discord("Invalid translation output".to_owned()))
         })
@@ -101,7 +102,7 @@ impl<'a> Providers<'a> {
         timeout(Duration::from_secs(15), async {
             let mut seen = Vec::new();
             let mut last = AppError::Config("No provider configured".to_owned());
-            for slot in &self.0 {
+            for (index, slot) in self.0.iter().enumerate() {
                 let (url, protocol) = match endpoint(*slot) {
                     Ok(target) => target,
                     Err(error) => {
@@ -119,7 +120,11 @@ impl<'a> Providers<'a> {
                     fallback = seen.len() > 1,
                     "provider selected"
                 );
-                match request(*slot, target.0, protocol, messages, task)
+                let attempt = match task {
+                    Task::Translation(_) if index > 0 => Task::Translation("low"),
+                    _ => task,
+                };
+                match request(*slot, target.0, protocol, messages, attempt)
                     .await
                     .and_then(&parse)
                 {
@@ -164,7 +169,7 @@ pub async fn call_translation_with_fallback(
     let slots = [Some(primary), first, fallback2.copied()];
     let providers = Providers(slots.into_iter().flatten().collect());
     providers
-        .translate(messages, input, lang_a, lang_b, &[])
+        .translate(messages, input, lang_a, lang_b, &[], "low")
         .await
 }
 
@@ -272,7 +277,7 @@ fn invalid_endpoint() -> AppError {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Task {
     Chat,
-    Translation,
+    Translation(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,7 +358,10 @@ async fn request(
             "model": model,
             "messages": to_reasoning_messages(messages),
             "max_completion_tokens": 2000,
-            "reasoning_effort": "low",
+            "reasoning_effort": match task {
+                Task::Translation(effort) => effort,
+                Task::Chat => "low",
+            },
         })
     } else {
         serde_json::json!({
@@ -364,7 +372,7 @@ async fn request(
         })
     };
 
-    if task == Task::Translation {
+    if matches!(task, Task::Translation(_)) {
         if native {
             payload["generationConfig"]["responseSchema"] = gemini_translation_schema();
         } else {

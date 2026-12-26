@@ -34,6 +34,7 @@ pub struct AppConfig {
     tts_voice: Option<String>,
     tts_voices: HashMap<String, String>,
     pub translation_model: String,
+    pub(crate) translation_reasoning_effort: &'static str,
     pub translation_base_url: String,
     pub translation_fallback_model: Option<String>,
     pub translation_fallback_api_key: Option<SecretString>,
@@ -170,6 +171,16 @@ impl AppConfig {
 
         let translation_api_key = setting("TRANSLATION_API_KEY").map(SecretString::new);
         let translation_model = setting("TRANSLATION_MODEL").unwrap_or(ai_model);
+        let translation_reasoning_effort = match setting("TRANSLATION_REASONING_EFFORT").as_deref()
+        {
+            None | Some("low") => "low",
+            Some("none") => "none",
+            Some(_) => {
+                return Err(AppError::Config(
+                    "TRANSLATION_REASONING_EFFORT must be low or none".into(),
+                ));
+            }
+        };
         let translation_base_url =
             setting("TRANSLATION_BASE_URL").unwrap_or_else(|| ai_base_url.clone());
         let whisper_api_key = setting("WHISPER_API_KEY").map(SecretString::new);
@@ -247,6 +258,7 @@ impl AppConfig {
             tts_base_url: setting("TTS_BASE_URL"),
             tts_model: setting("TTS_MODEL").unwrap_or_else(|| "tts-1".to_owned()),
             translation_model,
+            translation_reasoning_effort,
             translation_base_url,
             translation_fallback_model,
             translation_fallback_api_key,
@@ -351,6 +363,7 @@ impl AppConfig {
             self.tts_api_key = self.tts_credentials().map(|x| x.0.clone());
             self.translation_base_url = url.clone();
             self.translation_model = model;
+            self.translation_reasoning_effort = "low";
             self.translation_api_key = Some(key);
         }
         self.translation_fallback_model = None;

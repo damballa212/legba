@@ -97,7 +97,14 @@ pub async fn translate(
     );
 
     let result = providers
-        .translate(&messages, &req.text, &a, &b, &extras)
+        .translate(
+            &messages,
+            &req.text,
+            &a,
+            &b,
+            &extras,
+            config.translation_reasoning_effort,
+        )
         .await;
 
     let latency_ms = started_at.elapsed().as_millis();

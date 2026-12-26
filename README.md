@@ -51,6 +51,7 @@ For direct deployments, [AppConfig](src/core/config.rs) also accepts process env
 | --- | --- |
 | Translation and bilingual answers | Set `AI_ENABLED=true`. Set `AI_BASE_URL`, `AI_MODEL` and `OPENAI_API_KEY` together. The default endpoint is OpenRouter. Use a key issued for the selected endpoint. |
 | Translation and chat overrides | `TRANSLATION_BASE_URL`, `TRANSLATION_MODEL` and `TRANSLATION_API_KEY` override the shared settings. |
+| Primary translation reasoning | `TRANSLATION_REASONING_EFFORT` accepts `low` (default) or `none` for compatible reasoning models. Fallbacks and assistant answers keep `low`. |
 | Optional retries | Set `TRANSLATION_FALLBACK_MODEL` or `TRANSLATION_FALLBACK2_MODEL` with the corresponding `_BASE_URL` and `_API_KEY`. Both URLs default to `AI_BASE_URL`. Leave models unset to disable retries through other providers. |
 | Voice | See [voice requirements](#voice-requirements) for transcription and optional speech synthesis. |
 | Web search | Set `TAVILY_API_KEY` and opt in per channel or chat to send mention questions to Tavily. |
