@@ -6,6 +6,12 @@ Use HTTPS. Send the API token in `Authorization` with the Bearer scheme or in `X
 
 Quip checks the API token first. It removes the Discord header and uses the shared client without redirects to identify the user at Discord's `/users/@me`. The bot independently retrieves the guild and verifies both memberships. Only the current human owner can proceed. Missing or ambiguous credentials, failed lookups and identity mismatches deny access.
 
+The optional [audit smoke test](../test_ai.sh) expects the owner token in the local environment as `DISCORD_ACCESS_TOKEN`, together with `GUILD_ID` and `API_ADMIN_TOKEN`. It contacts Discord and the configured AI provider, so run it only with explicit permission in a test guild.
+
+## Speech delivery
+
+POST to `/guilds/{guild_id}/transcribe` returns a transcript and translation only. Callers migrating from automatic Discord speech delivery must explicitly request `/guilds/{guild_id}/transcribe-and-post` with the same body, a destination `channel_id` and both credentials above. Speech is optional and requires configured TTS. The response confirms transcription only. The bounded background task checks channel membership in the guild before attempting delivery.
+
 ## Plan checks
 
 Bind the plan to the route guild before calling `authorize_plan`. Repeat the check before dry-run, confirmation and application. Discord state can change between requests. The agent checks generated plans before preparing a preview.

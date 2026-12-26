@@ -201,3 +201,49 @@ fn example_defaults_to_http_only() {
     assert!(cfg.api_admin_token.is_none());
     assert!(!cfg.ai_enabled);
 }
+
+#[test]
+fn telegram_defaults_are_validated_and_normalized() {
+    for b in ["ES", "zz"] {
+        assert!(config(&[("TELEGRAM_DEFAULT_LANG_B", b)]).is_err());
+    }
+    let cfg = config(&[("TELEGRAM_DEFAULT_LANG_B", "EN")]).unwrap();
+    assert_eq!(cfg.telegram_default_lang_a, "es");
+    assert_eq!(cfg.telegram_default_lang_b, "en");
+}
+
+#[tokio::test]
+async fn live_body_limit_accounts_for_base64_only_on_live_route() {
+    let cfg = config(&[API]).unwrap();
+    let app = build_router(AppState::for_tests_with_config(cfg).unwrap());
+    use legba::core::audio::MAX_BASE64_BYTES;
+    for (path, size, expected) in [
+        (
+            "transcribe-live",
+            MAX_BASE64_BYTES,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ), // AI disabled
+        (
+            "transcribe-live",
+            MAX_BASE64_BYTES + 65536,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+        ("translate", 3 * 1024 * 1024, StatusCode::PAYLOAD_TOO_LARGE),
+        ("transcribe-and-post", 1, StatusCode::NOT_FOUND),
+    ] {
+        let body = format!(
+            r#"{{"audio_b64":"{}","mime_type":"audio/ogg","lang_a":"es","lang_b":"en"}}"#,
+            "A".repeat(size)
+        );
+        let request = Request::post(format!("/guilds/1/{path}"))
+            .header("content-type", "application/json")
+            .header("x-api-key", "api")
+            .body(Body::from(body))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            expected,
+            "{path}"
+        );
+    }
+}

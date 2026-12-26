@@ -77,6 +77,10 @@ fn discord_admin_routes() -> Router<AppState> {
             "/guilds/{guild_id}/ai/analyze-audit",
             post(ai::analyze_audit),
         )
+        .route(
+            "/guilds/{guild_id}/transcribe-and-post",
+            post(transcribe::transcribe).layer(axum::middleware::from_fn(bound_api)),
+        )
         .route("/guilds/{guild_id}/agent", post(agent::run_agent))
 }
 
@@ -90,7 +94,9 @@ fn translation_routes() -> Router<AppState> {
         )
         .route(
             "/guilds/{guild_id}/transcribe-live",
-            post(transcribe_live::transcribe_live),
+            post(transcribe_live::transcribe_live).layer(axum::extract::DefaultBodyLimit::max(
+                crate::core::audio::MAX_BASE64_BYTES + 64 * 1024,
+            )),
         )
 }
 
@@ -135,6 +141,7 @@ mod tests {
             ("GET", "structure"),
             ("GET", "audit-logs"),
             ("POST", "audit"),
+            ("POST", "transcribe-and-post"),
             ("POST", "plans"),
             ("GET", "plans/invalid"),
             ("POST", "plans/invalid/dry-run"),

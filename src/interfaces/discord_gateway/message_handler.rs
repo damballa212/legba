@@ -1,5 +1,5 @@
 //! Port of RedBot's `ai_admin.py::on_message`: passive channel translation
-//! (text and voice attachments), `@bot` mention chat, and `!aiadmin` command
+//! (text and voice attachments), `@bot` mention chat, and `!quip` command
 //! routing. Everything unrelated to those (audit/plan/logs/agent, live voice)
 //! is intentionally not ported — see the project decision note.
 
@@ -17,8 +17,6 @@ use crate::{
     },
     interfaces::discord_gateway::GatewayRuntime,
 };
-
-const COMMAND_PREFIX: &str = "!aiadmin";
 
 pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
     if msg.author.bot {
@@ -46,8 +44,8 @@ pub async fn handle(runtime: &GatewayRuntime, msg: &Message) -> AppResult<()> {
     let guild_id_str = guild_id.to_string();
     let channel_id_str = msg.channel_id.to_string();
 
-    // `!aiadmin ...` commands never go through translation.
-    if let Some(rest) = trimmed_content.strip_prefix(COMMAND_PREFIX) {
+    // `!quip ...` commands never go through translation.
+    if let Some(rest) = crate::core::commands::command_body(trimmed_content) {
         let member_role_ids: Vec<_> = msg
             .member
             .as_ref()

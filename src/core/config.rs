@@ -49,6 +49,8 @@ pub struct AppConfig {
     pub retention_days: u32,
     pub telegram_admin_user_ids: Vec<i64>,
     pub telegram_allowed_chat_ids: Vec<i64>,
+    pub telegram_default_lang_a: String,
+    pub telegram_default_lang_b: String,
     pub telegram_allow_all_chats: bool,
 }
 
@@ -153,6 +155,12 @@ impl AppConfig {
                 "Set TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET together".to_owned(),
             ));
         }
+        let (telegram_default_lang_a, telegram_default_lang_b, _) =
+            crate::core::translation::service::validate_langs(
+                setting("TELEGRAM_DEFAULT_LANG_A").as_deref().unwrap_or("es"),
+                setting("TELEGRAM_DEFAULT_LANG_B").as_deref().unwrap_or("ru"),
+                &[],
+            ).map_err(|_| AppError::Config("TELEGRAM_DEFAULT_LANG_A and TELEGRAM_DEFAULT_LANG_B must be distinct supported languages".into()))?;
         let telegram_allow_all_chats = flag("TELEGRAM_ALLOW_ALL_CHATS", false)?;
         let telegram_allowed_chat_ids = values
             .get("TELEGRAM_ALLOWED_CHAT_IDS")
@@ -213,6 +221,8 @@ impl AppConfig {
             telegram_bot_token,
             telegram_webhook_secret,
             telegram_allowed_chat_ids,
+            telegram_default_lang_a,
+            telegram_default_lang_b,
             telegram_allow_all_chats,
         })
     }

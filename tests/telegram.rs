@@ -185,3 +185,25 @@ fn same_message_id_in_different_chats_keeps_context_and_replies_separate() {
         assert_eq!(payload.reply_parameters.message_id, 77);
     }
 }
+
+#[test]
+fn telegram_skips_lookalikes_for_assistant_triggers() {
+    for text in [
+        "hello@QuipBot.com",
+        "https://example.org/@QuipBot",
+        "@QuipBot_extra hi",
+        "@QuipBot.example",
+        "someone@QuipBot",
+    ] {
+        let update: TelegramUpdate=serde_json::from_value(serde_json::json!({
+            "update_id":1, "message":{"message_id":2, "from":{"id":7,"is_bot":false,"first_name":"Demo"},
+            "chat":{"id":-42,"type":"group"}, "text":text}
+        })).unwrap();
+        assert_eq!(
+            extract_inbound_message(&update, Some("QuipBot"))
+                .unwrap()
+                .content,
+            InboundTelegramContent::Text(text.into())
+        );
+    }
+}

@@ -10,13 +10,13 @@ Both command names and actions below are supported.
 
 | Action | English | Spanish |
 | --- | --- | --- |
-| Inspect | `!aiadmin profile` | `!aiadmin perfil` |
-| Select | `!aiadmin profile venezuelan` | `!aiadmin perfil venezolano` |
-| Reset tone | `!aiadmin profile neutral` | `!aiadmin perfil neutro` |
-| Add | `!aiadmin glossary add es:casa = en:house` | `!aiadmin glosario agregar es:casa = en:house` |
-| List | `!aiadmin glossary list` | `!aiadmin glosario listar` |
-| Remove by current list number | `!aiadmin glossary remove 1` | `!aiadmin glosario quitar 1` |
-| Clear all terms | `!aiadmin glossary clear` | `!aiadmin glosario limpiar` |
+| Inspect | `!quip profile` | `!quip perfil` |
+| Select | `!quip profile venezuelan` | `!quip perfil venezolano` |
+| Reset tone | `!quip profile neutral` | `!quip perfil neutro` |
+| Add | `!quip glossary add es:casa = en:house` | `!quip glosario agregar es:casa = en:house` |
+| List | `!quip glossary list` | `!quip glosario listar` |
+| Remove by current list number | `!quip glossary remove 1` | `!quip glosario quitar 1` |
+| Clear all terms | `!quip glossary clear` | `!quip glosario limpiar` |
 
 - `venezuelan` (`venezolano`) affects Spanish.
 - `kansai` affects informal Japanese.

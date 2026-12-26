@@ -38,10 +38,11 @@ pub struct TranscribeResponse {
 }
 
 /// POST /guilds/{guild_id}/transcribe
-#[instrument(skip(state, body), name = "http.transcribe")]
+#[instrument(skip(state, body, owner), name = "http.transcribe")]
 pub async fn transcribe(
     State(state): State<AppState>,
     Path(guild_id): Path<String>,
+    owner: Option<axum::Extension<crate::core::auth::discord::VerifiedOwner>>,
     Json(body): Json<TranscribeRequest>,
 ) -> Result<(StatusCode, Json<TranscribeResponse>), AppErrorResponse> {
     let (lang_a, lang_b, extra_langs) =
@@ -68,7 +69,8 @@ pub async fn transcribe(
     )
     .await?;
 
-    if state.config.discord_admin_enabled
+    if owner.is_some()
+        && state.config.discord_admin_enabled
         && state.config.discord_bot_token.is_some()
         && let Some(discord) = state.discord
         && let Some(destination) = body.channel_id.filter(|s| valid_id(s))

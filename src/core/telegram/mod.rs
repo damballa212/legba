@@ -10,30 +10,36 @@ pub use models::{
 
 pub const TELEGRAM_WEBHOOK_SECRET_HEADER: &str = "x-telegram-bot-api-secret-token";
 
-/// Case-insensitive check for a literal `@username` substring in `text`.
-/// Mirrors the Discord gateway's literal-substring mention detection
-/// (`core/discord.rs`-adjacent `message_handler.rs`) rather than parsing
-/// Telegram's `entities` field, for the same reason: simple and predictable.
-fn contains_mention(text: &str, username: &str) -> bool {
-    text.to_ascii_lowercase()
-        .contains(&format!("@{}", username.to_ascii_lowercase()))
-}
-
-/// Remove every case-insensitive occurrence of `@username` from `text`.
-fn strip_mention(text: &str, username: &str) -> String {
+/// Match standalone Telegram handles, keeping email addresses, URLs and
+/// longer usernames out of the assistant and optional web search.
+fn strip_mention(text: &str, username: &str) -> Option<String> {
+    if username.is_empty() {
+        return None;
+    }
     let needle = format!("@{}", username.to_ascii_lowercase());
-    let haystack_lower = text.to_ascii_lowercase();
-    let mut result = String::with_capacity(text.len());
+    let lower = text.to_ascii_lowercase();
+    let mut result = String::new();
     let mut last_end = 0;
-    let mut search_start = 0;
-    while let Some(pos) = haystack_lower[search_start..].find(&needle) {
-        let abs_pos = search_start + pos;
-        result.push_str(&text[last_end..abs_pos]);
-        last_end = abs_pos + needle.len();
-        search_start = last_end;
+    for (start, _) in lower.match_indices(&needle) {
+        let end = start + needle.len();
+        let left = text[..start].chars().next_back();
+        let right = &text[end..];
+        let separate = left.is_none_or(|c| c.is_whitespace() || "([{¿¡".contains(c))
+            && right
+                .trim_start_matches(['.', ',', '!', '?', ':', ';', ')', ']', '}'])
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace);
+        if separate {
+            result.push_str(&text[last_end..start]);
+            last_end = end;
+        }
+    }
+    if last_end == 0 {
+        return None;
     }
     result.push_str(&text[last_end..]);
-    result.trim().to_owned()
+    Some(result.trim().to_owned())
 }
 
 /// `bot_username` (without the `@`) enables detecting `@botusername <question>`
@@ -60,9 +66,8 @@ pub fn extract_inbound_message(
         if text.is_empty() || text.starts_with('/') {
             return None;
         }
-        match bot_username {
-            Some(username) if contains_mention(text, username) => {
-                let question = strip_mention(text, username);
+        match bot_username.and_then(|username| strip_mention(text, username)) {
+            Some(question) => {
                 if question.is_empty() {
                     return None;
                 }

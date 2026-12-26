@@ -1,39 +1,38 @@
 # Quip on Telegram
 
-Quip translates messages in allowed Telegram chats using a webhook. It replies to the original message and leaves it in place. Spanish and Russian are the default pair.
+Quip replies to messages through a webhook. **Allowed chats start translating Spanish and Russian automatically** when AI is enabled and no pair is saved. Override these defaults with `TELEGRAM_DEFAULT_LANG_A` and `TELEGRAM_DEFAULT_LANG_B`. Use two distinct [supported codes](language-matrix.md). Existing chat pairs take precedence. Start with one test chat.
 
 ## Setup
 
-1. Complete the [local setup](../README.md#quickstart) and [enable the text provider](../README.md#configuration). Telegram works with the Discord Gateway disabled.
-2. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET`. Set `TELEGRAM_ALLOWED_CHAT_IDS` to a comma-separated list of numeric chat IDs, preserving any minus signs.
-3. Keep `TELEGRAM_ALLOW_ALL_CHATS=false` to use the list. An empty list admits no chats by default. Setting this flag to `true` admits every chat regardless of the list.
-4. Set `TELEGRAM_ADMIN_USER_IDS` to comma-separated numeric user IDs authorized to change languages across all allowed chats. An empty list blocks all changes. Telegram group roles do not grant this permission.
-5. Start Quip with these settings. Register the public HTTPS URL ending in `/telegram/webhook` through Telegram's `setWebhook`. Set `secret_token` to the same value as `TELEGRAM_WEBHOOK_SECRET`. Quip checks the `X-Telegram-Bot-Api-Secret-Token` header on incoming POST requests.
+1. Create a bot with BotFather. For groups, allow ordinary messages to reach the bot by disabling group privacy for this bot and re-adding it if needed. Grant permission to send messages and, optionally, voice notes. No group administrator role is required.
+2. Follow the [local setup](../README.md#quickstart) with stable Rust, Cargo and PostgreSQL. Run `cp -n .env.example .env` from the checkout root and set `DATABASE_URL`. Keep credentials local. Leave Discord tokens and `API_ADMIN_TOKEN` unset for Telegram alone.
+3. Set `TELEGRAM_BOT_TOKEN` and a private `TELEGRAM_WEBHOOK_SECRET`. Keep `TELEGRAM_ALLOW_ALL_CHATS=false`. List numeric chat IDs in `TELEGRAM_ALLOWED_CHAT_IDS`, separated by commas, preserving minus signs. An empty list blocks all chats. Setting the switch to true bypasses the list.
+4. Put only trusted numeric user IDs in `TELEGRAM_ADMIN_USER_IDS`, separated by commas. They can change shared settings in every allowed chat. An empty list grants nobody that access. Telegram group roles do not grant it.
+5. Configure text below and run `cargo run`. Startup applies migrations. Restart after environment changes.
+6. Expose only `POST /telegram/webhook` over public HTTPS. Register that endpoint with Telegram's `setWebhook`, passing the same secret as `secret_token`. Forward the `X-Telegram-Bot-Api-Secret-Token` header unchanged. Quip uses no polling. A successful webhook response confirms receipt. Check actual [delivery](delivery.md) in the chat.
 
-Quip receives updates through the webhook only. Allow the bot to receive ordinary messages and send replies. Check group privacy settings and allow voice notes if you want synthesized replies. A successful webhook response acknowledges receipt. Processing runs in the background and delivery can still fail.
+## Providers and spending
 
-To stop processing a chat, set `TELEGRAM_ALLOW_ALL_CHATS=false`, remove its ID from the allowed list and restart Quip. This preserves the saved pair and existing records. See [retention and purge](privacy.md#retention-and-purge).
+Set `AI_ENABLED=true`, `AI_BASE_URL`, `AI_MODEL` and `OPENAI_API_KEY` for the same provider. The default endpoint is OpenRouter. See [configuration](../README.md#configuration) for translation overrides. Use a separate key for each different origin.
 
-## Chat commands
+Set a spending limit with the provider and check usage before expanding the chat list. Leave both fallback models unset to avoid additional paid attempts. Voice, longer prompts and web search can add charges. Tell participants [which services receive their messages](privacy.md#provider-routing).
 
-Any participant in an allowed chat can check status. Only listed users can change shared settings. English and Spanish roots select the reply language.
+## Commands and first test
 
-| Command | Result |
-| --- | --- |
-| `!aiadmin translation status` | Show the saved pair or the default `es` and `ru`. |
-| `!aiadmin translation activate es ja` | Save Spanish and Japanese for this chat. Both language codes are required. |
-| `!aiadmin translation deactivate` | Stop automatic translation without clearing the pair. |
-| `!aiadmin traduccion activar es ru` | Set the pair back to Spanish and Russian. |
+Use `!quip help` or `!quip ayuda`. The existing `!aiadmin` prefix also works. Commands apply to the current chat.
 
-Spanish aliases include `traduccion` and `traducción`, with `activar`, `desactivar` and `estado`. Telegram has no channel selector or extra languages. Chat access is controlled by the environment settings above.
+- Anyone can run `!quip translation status` or `!quip traducción estado`. With the example defaults in a new chat, send a short Spanish sentence and verify a Russian reply to the original message.
+- Listed administrators can run `!quip translation activate es ja` to switch to Japanese or `!quip traducción activar es ru` to restore Russian. Supply exactly two distinct [language codes](language-matrix.md). Use `!quip translation deactivate` to pause translation without erasing the pair.
+- Mention answers require both `!quip mentions on` and `!quip assistant on` and a successful startup username lookup via `getMe`. Use `!quip mentions off` to stop them independently. [Search](../README.md#conversation-preferences) is a separate opt-in.
 
-## Message handling
+## Voice and memory
 
-- **Text** receives a compact translation with a language flag or a globe. With the default pair, Spanish gets a Russian reply and Russian gets a Spanish reply.
-- **Voice notes** require [ffmpeg and a transcription provider](../README.md#voice-requirements). The input limits are 10 MiB and 300 seconds. Quip sends the transcript and translation as text and can send a translated voice note when speech synthesis and conversion succeed.
-- **Mentions** such as `@BotUsername question` request a bilingual answer after both [mention switches](../README.md#conversation-preferences) are enabled. Quip looks up its username with `getMe` at startup. If the lookup fails, mention detection is unavailable.
-- **Bot messages** are ignored. Quip truncates long text replies to 4,096 UTF-16 units, including an ellipsis. Translation replies use `reply_parameters.message_id` and `disable_notification=true`.
+For voice notes, put `ffmpeg` on PATH and set `WHISPER_BASE_URL`, `WHISPER_MODEL` and `WHISPER_API_KEY`. Inputs must fit both 10 MiB and 300 seconds. Quip sends the transcript and translation as text first. Set `TTS_BASE_URL`, `TTS_MODEL` and `TTS_API_KEY` only for [translated voice notes](../README.md#voice-requirements).
 
-Translation history is off by default. When enabled, the entire chat shares context, including messages from different participants. Review [what providers receive](privacy.md#provider-routing) before enabling voice, search or history.
+`HISTORY_ENABLED=false` by default. Enabling it shares recent text and transcripts across chat participants and stores speaker language hints. Set yours with `!quip language fr` or remove it with `!quip language forget`. Events can still be recorded with history off. [Retention](privacy.md#retention-and-purge) defaults to seven days.
 
-The [webhook handler](../src/interfaces/telegram/mod.rs) reads the chat pair from PostgreSQL and uses the default only if no pair exists. A failed lookup stops processing. The [command parser](../src/interfaces/telegram/commands.rs) handles changes. The [Telegram client](../src/core/telegram/client.rs) downloads voice notes and sends replies.
+## Migration and rollback
+
+Before upgrading Legba, back up the database and configuration securely. Keep the database, token names and webhook registration. Saved chats inherit the [legacy profile](profiles.md). Chats using implicit defaults stay neutral. Check explicit voice endpoints and `RETENTION_DAYS` before startup. The first cleanup can delete expired rows immediately.
+
+To disconnect one chat, keep `TELEGRAM_ALLOW_ALL_CHATS=false`, remove its ID and restart. Saved settings remain. For a release rollback, pause writes, test the previous binary and configuration against an isolated database copy and follow [database recovery](privacy.md#rollback). Restore the previous webhook registration if changed and verify a reply.

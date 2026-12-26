@@ -50,6 +50,14 @@ impl TelegramClient {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn mock(base_url: String) -> Self {
+        let mut client = Self::new("fixture".into()).unwrap();
+        client.api_base_url = base_url.clone();
+        client.file_base_url = base_url;
+        client
+    }
+
     fn method_url(&self, method: &str) -> String {
         format!(
             "{}/bot{}/{}",

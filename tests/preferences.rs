@@ -163,11 +163,11 @@ async fn mention_read_requires_the_correct_community_and_both_switches() {
         "ja"
     );
     assert_eq!(
-        mention_languages(&pool, &tg, None, Some(chat))
+        mention_languages(&pool, &tg, None, Some((chat, "es", "en")))
             .await
             .unwrap()
             .unwrap()
             .1,
-        "ru"
+        "en"
     );
 }

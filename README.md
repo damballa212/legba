@@ -1,10 +1,14 @@
 # Quip
 
+[Discord setup](docs/discord.md) · [Telegram setup](docs/telegram-implementation.md) · [Synthetic demo](docs/demo.md) · [Beta notes](docs/beta.md) · [Contributing](CONTRIBUTING.md)
+
 Quip helps people who speak different languages follow the same conversation in Discord and Telegram. It translates eligible messages automatically using a language pair saved in PostgreSQL.
 
 - **Discord** translates in enabled server channels. Quip replies to the source message with one or more embeds and keeps the original.
 - **Telegram** replies to messages in allowed chats and keeps the originals. Each chat uses one language pair. See the [Telegram guide](docs/telegram-implementation.md).
 - **Optional features** include voice transcription, synthesized speech, bilingual answers to bot mentions and web search for those answers. Availability depends on the configured providers.
+
+**Before upgrading**, verify a database backup and set your retention period. On startup Quip can delete legacy conversation records older than seven days by default.
 
 **Translation history is off by default.** Quip still sends content to configured providers and records translation metadata. Review [data sharing, retention and rollback](docs/privacy.md) before enabling AI or upgrading an existing database.
 
@@ -61,7 +65,7 @@ Enable AI and configure a text provider to translate in any mode. Set boolean sw
 
 On upgrade, retain the existing database and check [retention and rollback](docs/privacy.md#rollback) before starting. Keep the old token names. Set explicit voice URLs to keep using voice. The old unused transcription fallback setting has no effect. Text providers share an HTTP pool with a 15-second deadline across distinct model attempts. Missing or malformed JSON can advance to the next configured fallback.
 
-**Experimental administration** includes server structure, audits, agent, plans and administrative AI routes. They return 404 by default, even with a valid API token. Leave `DISCORD_ADMIN_ENABLED=false` until the separate administration review is complete. For isolated compatibility tests, the routes require `DISCORD_ADMIN_ENABLED=true`, `DISCORD_BOT_TOKEN`, `API_ADMIN_TOKEN` and [proof of the guild owner’s identity](docs/admin-auth.md). Use `DISCORD_GATEWAY_ENABLED=false` to avoid starting a listener on Discord. Revert the admin switch and restart to remove these routes. This keeps existing plans and audit data in PostgreSQL. HTTP-initiated Discord speech delivery also requires the admin switch.
+**Experimental administration** includes server structure, audits, agent, plans and administrative AI routes. They return 404 by default, even with a valid API token. Leave `DISCORD_ADMIN_ENABLED=false` until the separate administration review is complete. For isolated compatibility tests, the routes require `DISCORD_ADMIN_ENABLED=true`, `DISCORD_BOT_TOKEN`, `API_ADMIN_TOKEN` and [proof of the guild owner’s identity](docs/admin-auth.md). Use `DISCORD_GATEWAY_ENABLED=false` to avoid starting a listener on Discord. Revert the admin switch and restart to remove these routes. This keeps existing plans and audit data in PostgreSQL. The regular transcription routes never publish to Discord. To request Discord speech delivery, use the owner-only [transcribe-and-post route](docs/admin-auth.md#speech-delivery).
 
 ## Voice requirements
 
@@ -73,6 +77,8 @@ Enable text translation and make `ffmpeg` available on the process PATH, even fo
 
 ## Discord commands
 
+Use `!quip help` for English or `!quip ayuda` for Spanish on either platform. Existing `!aiadmin` commands remain supported.
+
 Set a valid `DISCORD_BOT_TOKEN`, enable **Message Content Intent** in the Discord Developer Portal and set `DISCORD_GATEWAY_ENABLED=true` (the default). Enable the text provider above for translation.
 
 Grant View Channel, Read Message History, Send Messages and Embed Links where needed. Allow Send Messages in Threads for threads and Attach Files and Send Voice Messages for voice replies. Translation needs neither Manage Messages nor Administrator on the bot. Server owners and members with Administrator can change settings.
@@ -81,11 +87,11 @@ The Gateway ignores bots and direct messages. The [work queue](docs/work.md) lim
 
 | Command | Effect | Who can use it |
 | --- | --- | --- |
-| `!aiadmin translation activate es ja` | Enable Spanish and Japanese in this channel. These are also the defaults when both codes are omitted. | Server admins |
-| `!aiadmin translation status` | Show this channel's translation status and configured languages. | Server members |
-| `!aiadmin translation deactivate` | Disable translation in this channel. | Server admins |
+| `!quip translation activate es ja` | Enable Spanish and Japanese in this channel. These are also the defaults when both codes are omitted. | Server admins |
+| `!quip translation status` | Show this channel's translation status and configured languages. | Server members |
+| `!quip translation deactivate` | Disable translation in this channel. | Server admins |
 
-Run commands in the channel you want to inspect or change. A leading channel mention may confirm the current channel. Quip rejects mentions of other channels. To add Russian as an extra language, use `!aiadmin translation activate es ja ru`.
+Run commands in the channel you want to inspect or change. A leading channel mention may confirm the current channel. Quip rejects mentions of other channels. To add Russian as an extra language, use `!quip translation activate es ja ru`.
 
 Spanish aliases are `traduccion` or `traducción` with `activar`, `estado` or `desactivar`. The translation command uses the language of the command root for its replies.
 
@@ -97,17 +103,17 @@ All commands below target the current Discord channel or Telegram chat. Each use
 
 | Command | Effect |
 | --- | --- |
-| `!aiadmin language` or `!aiadmin idioma` | Inspect your saved language when history is enabled. |
-| `!aiadmin language fr` | Set or correct your language hint. It expires with the speaker record. |
-| `!aiadmin language forget` or `!aiadmin idioma olvidar` | Delete your hint even when history is off. Future messages can re-establish it if history is enabled. |
-| `!aiadmin mentions on` and `!aiadmin assistant on` | Enable both switches to answer mentions. Both default to off. |
-| `!aiadmin search on` | Allow the assistant to submit questions to Tavily when a search key is present. Off by default. |
+| `!quip language` or `!quip idioma` | Inspect your saved language when history is enabled. |
+| `!quip language fr` | Set or correct your language hint. It expires with the speaker record. |
+| `!quip language forget` or `!quip idioma olvidar` | Delete your hint even when history is off. Future messages can re-establish it if history is enabled. |
+| `!quip mentions on` and `!quip assistant on` | Enable both switches to answer mentions. Both default to off. |
+| `!quip search on` | Allow the assistant to submit questions to Tavily when a search key is present. Off by default. |
 
 Use `off` to disable a switch or `status` to inspect the switches. Spanish alternatives are `menciones`, `asistente`, `buscar` with `activar`, `desactivar` or `estado`. A search failure permits a reply without web context. The authenticated HTTP chat endpoint answers directly without search.
 
 ## Legba compatibility
 
-Quip is the product name. Keep these existing identifiers stable for their consumers.
+Quip is the product name. See the [name review](docs/identity.md) before distribution. Keep these existing identifiers stable for their consumers.
 
 | Identifier | Compatibility reason |
 | --- | --- |

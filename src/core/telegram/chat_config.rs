@@ -2,7 +2,7 @@ use sqlx::{PgPool, Row};
 
 use crate::core::errors::AppResult;
 
-/// Per-chat Telegram translation language pair, set via `!aiadmin traduccion activar`.
+/// Per-chat Telegram translation language pair, set via `!quip traduccion activar`.
 #[derive(Debug, Clone)]
 pub struct ChatConfig {
     pub chat_id: i64,
@@ -27,7 +27,7 @@ pub async fn get(pool: &PgPool, chat_id: i64) -> AppResult<Option<ChatConfig>> {
     }))
 }
 
-/// Create or update a chat's language pair (used by `!aiadmin traduccion activar`).
+/// Create or update a chat's language pair (used by `!quip traduccion activar`).
 pub async fn upsert(pool: &PgPool, chat_id: i64, lang_a: &str, lang_b: &str) -> AppResult<()> {
     sqlx::query(
         r#"
@@ -50,17 +50,19 @@ pub async fn upsert(pool: &PgPool, chat_id: i64, lang_a: &str, lang_b: &str) -> 
 }
 
 /// A chat without a row translates by default. Preserve any saved pair.
-pub async fn disable(pool: &PgPool, chat_id: i64) -> AppResult<()> {
+pub async fn disable(pool: &PgPool, chat_id: i64, defaults: (&str, &str)) -> AppResult<()> {
     sqlx::query(
         r#"
-        INSERT INTO telegram_chat_config (chat_id, translation_enabled)
-        VALUES ($1, FALSE)
+        INSERT INTO telegram_chat_config (chat_id, translation_enabled,lang_a,lang_b)
+        VALUES ($1, FALSE,$2,$3)
         ON CONFLICT (chat_id) DO UPDATE SET
             translation_enabled = FALSE,
             updated_at = now()
         "#,
     )
     .bind(chat_id)
+    .bind(defaults.0)
+    .bind(defaults.1)
     .execute(pool)
     .await?;
     Ok(())

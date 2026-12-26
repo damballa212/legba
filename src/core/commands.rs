@@ -58,8 +58,8 @@ impl Locale {
 
     pub(crate) fn usage(self) -> String {
         self.text(
-            "Uso: `!aiadmin traduccion activar <idioma1> <idioma2>`, `desactivar` o `estado`.",
-            "Usage: `!aiadmin translation activate <language1> <language2>`, `deactivate` or `status`.",
+            "Uso: `!quip traduccion activar <idioma1> <idioma2>`, `desactivar` o `estado`.",
+            "Usage: `!quip translation activate <language1> <language2>`, `deactivate` or `status`.",
         ).into()
     }
 
@@ -119,5 +119,47 @@ impl Locale {
             "❌ Could not save translation settings.",
         )
         .into()
+    }
+}
+
+/// Match a complete command token, preserving !aiadmin during the name transition.
+pub(crate) fn command_body(input: &str) -> Option<&str> {
+    let input = input.trim();
+    let (prefix, rest) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+    (prefix.eq_ignore_ascii_case("!quip") || prefix.eq_ignore_ascii_case("!aiadmin"))
+        .then(|| rest.trim())
+}
+
+pub(crate) fn help(rest: &str) -> Option<&'static str> {
+    match rest.trim().to_ascii_lowercase().as_str() {
+        "" | "help" => Some(
+            "Quip · Translation help\n!quip translation status\n!quip language · !quip language forget\nAdmins can use !quip translation activate es en or !quip translation deactivate. Use !quip profile for tone and !quip mentions status for assistant settings.",
+        ),
+        "ayuda" => Some(
+            "Quip · Ayuda de traducción\n!quip traduccion estado\n!quip idioma · !quip idioma olvidar\nLos administradores pueden usar !quip traduccion activar es en o !quip traduccion desactivar. Usa !quip perfil para el tono y !quip menciones estado para los ajustes del asistente.",
+        ),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod quip_tests {
+    use super::*;
+    #[test]
+    fn prefixes_and_help_work_in_both_languages() {
+        for prefix in ["!quip", "!QUIP", "!aiadmin"] {
+            assert!(
+                help(command_body(&format!("{prefix}  ayuda")).unwrap())
+                    .unwrap()
+                    .contains("Ayuda")
+            );
+            assert!(
+                help(command_body(&format!("{prefix} help")).unwrap())
+                    .unwrap()
+                    .contains("Translation")
+            );
+        }
+        assert!(command_body("!quipper").is_none());
+        assert!(command_body("example !quip").is_none());
     }
 }

@@ -9,6 +9,7 @@ use tokio::{
 };
 
 pub const MAX_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_BASE64_BYTES: usize = MAX_BYTES.div_ceil(3) * 4;
 const MAX_SECONDS: usize = 300;
 const PCM_HZ: usize = 16_000;
 

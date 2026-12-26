@@ -1,5 +1,5 @@
 #!/bin/bash
-# Set GUILD_ID and API_ADMIN_TOKEN in the environment. BASE_URL is optional.
+# Set GUILD_ID, DISCORD_ACCESS_TOKEN and API_ADMIN_TOKEN in the environment. BASE_URL is optional.
 set +x
 set -euo pipefail
 
@@ -10,7 +10,8 @@ fail() {
 
 [[ ${GUILD_ID:-} =~ ^[1-9][0-9]{0,19}$ ]] || fail 'Set a numeric GUILD_ID.'
 [[ ${API_ADMIN_TOKEN:-} =~ ^[[:graph:]]+$ ]] || fail 'Set API_ADMIN_TOKEN without whitespace.'
-export -n API_ADMIN_TOKEN
+[[ ${DISCORD_ACCESS_TOKEN:-} =~ ^[[:graph:]]+$ ]] || fail 'Set DISCORD_ACCESS_TOKEN to an owner OAuth access token without whitespace.'
+export -n API_ADMIN_TOKEN DISCORD_ACCESS_TOKEN
 base_url=${BASE_URL:-http://localhost:8080}
 [[ $base_url =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ ||
    $base_url =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?/?$ ]] ||
@@ -18,7 +19,7 @@ base_url=${BASE_URL:-http://localhost:8080}
 
 # Read the header from stdin to keep the token out of process arguments.
 response=$(
-    printf 'Authorization: Bearer %s\n' "$API_ADMIN_TOKEN" |
+    printf 'Authorization: Bearer %s\nX-Discord-Access-Token: %s\n' "$API_ADMIN_TOKEN" "$DISCORD_ACCESS_TOKEN" |
         curl -q --silent --max-time 120 --header @- \
             --header 'Content-Type: application/json' \
             --data '{"analysis_type":"audit_analysis","max_tokens":1000,"temperature":0.7}' \

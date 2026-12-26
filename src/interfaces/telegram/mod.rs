@@ -10,7 +10,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
 
 const TELEGRAM_DB_CONTEXT_TIMEOUT: Duration = Duration::from_millis(750);
-const COMMAND_PREFIX: &str = "!aiadmin";
 
 use crate::{
     app::AppState,
@@ -144,7 +143,6 @@ async fn process_inbound_message(
     state: AppState,
     inbound: InboundTelegramMessage,
 ) -> Result<(), AppError> {
-    let started_at = Instant::now();
     info!(
         chat_id = inbound.chat_id,
         message_id = inbound.message_id,
@@ -160,10 +158,23 @@ async fn process_inbound_message(
         .expose_secret()
         .to_owned();
     let telegram = TelegramClient::new(token)?;
+    process_with_client(state, inbound, telegram).await
+}
+
+async fn process_with_client(
+    state: AppState,
+    inbound: InboundTelegramMessage,
+    telegram: TelegramClient,
+) -> Result<(), AppError> {
+    let started_at = Instant::now();
+    let defaults = (
+        state.config.telegram_default_lang_a.as_str(),
+        state.config.telegram_default_lang_b.as_str(),
+    );
     let context_id = telegram_context_id(inbound.chat_id);
 
     if let InboundTelegramContent::Text(text) = &inbound.content
-        && let Some(rest) = text.trim().strip_prefix(COMMAND_PREFIX)
+        && let Some(rest) = crate::core::commands::command_body(text)
     {
         let Some(pool) = state.db.as_ref() else {
             return Ok(());
@@ -200,6 +211,7 @@ async fn process_inbound_message(
                     inbound.chat_id,
                     inbound.user_id,
                     &state.config.telegram_admin_user_ids,
+                    defaults,
                     rest.trim(),
                 )
                 .await
@@ -225,7 +237,7 @@ async fn process_inbound_message(
             pool,
             &context_id,
             None,
-            Some(inbound.chat_id),
+            Some((inbound.chat_id, defaults.0, defaults.1)),
         )
         .await?
         else {
@@ -241,11 +253,7 @@ async fn process_inbound_message(
         match chat_config::get(pool, inbound.chat_id).await? {
             Some(c) if c.translation_enabled => (c.lang_a, c.lang_b, false),
             Some(_) => return Ok(()),
-            None => (
-                commands::DEFAULT_LANG_A.into(),
-                commands::DEFAULT_LANG_B.into(),
-                false,
-            ),
+            None => (defaults.0.into(), defaults.1.into(), false),
         }
     };
     let Some(claim) =
@@ -407,6 +415,81 @@ fn telegram_update_age_secs(message_date: Option<i64>) -> Option<u64> {
 mod tests {
     use super::*;
 
+    mod common {
+        use crate as legba;
+        include!("../../../tests/common/mod.rs");
+    }
+
+    #[tokio::test]
+    async fn telegram_opt_in_replay_and_disable_with_local_providers() {
+        use crate::core::config::AppConfig;
+        use InboundTelegramContent::{Mention, Text};
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+        let server = MockServer::start().await;
+        Mock::given(path("/botfixture/sendMessage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok":true,"result":{}})))
+            .expect(5)
+            .mount(&server)
+            .await;
+        Mock::given(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"choices":[{"message":{"content":r#"{"es":"hola","en":"hello"}"#}}]}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let config = AppConfig::from_pairs([
+            ("DATABASE_URL", "unused"),
+            ("TELEGRAM_ADMIN_USER_IDS", "7"),
+            ("TELEGRAM_DEFAULT_LANG_B", "en"),
+            ("AI_ENABLED", "true"),
+            ("TRANSLATION_BASE_URL", server.uri().as_str()),
+            ("TRANSLATION_API_KEY", "fixture"),
+        ])
+        .unwrap();
+        let pool = common::test_pool().await;
+        let state = AppState::new(config, pool.clone(), None).unwrap();
+        let telegram = TelegramClient::mock(server.uri());
+        let chat_id = -(uuid::Uuid::new_v4().as_u128() as i64).saturating_abs();
+        for (message_id, content) in [
+            (1, Text("!quip help".into())),
+            (2, Mention("hello?".into())),
+            (3, Text("!quip mentions on".into())),
+            (4, Text("!quip assistant on".into())),
+            (5, Mention("hello?".into())),
+            (5, Mention("hello?".into())),
+            (6, Text("!quip translation deactivate".into())),
+            (7, Text("hello".into())),
+        ] {
+            let inbound = InboundTelegramMessage {
+                chat_id,
+                message_id,
+                message_date: None,
+                user_id: 7,
+                display_name: "Demo".into(),
+                content,
+            };
+            process_with_client(state.clone(), inbound, telegram.clone())
+                .await
+                .unwrap();
+        }
+        let cfg = chat_config::get(&pool, chat_id).await.unwrap().unwrap();
+        assert!(!cfg.translation_enabled);
+        assert_eq!(cfg.lang_b, "en");
+        let requests = server.received_requests().await.unwrap();
+        let replies: Vec<_> = requests
+            .iter()
+            .filter(|r| r.url.path().ends_with("sendMessage"))
+            .map(|r| {
+                r.body_json::<Value>().unwrap()["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert!(replies[0].contains("Quip"));
+        assert!(replies[3].contains("hola"));
+    }
     #[test]
     fn mentions_preserve_unicode_around_repeated_matches() {
         let update: TelegramUpdate = serde_json::from_value(json!({
@@ -415,7 +498,7 @@ mod tests {
                 "message_id": 2,
                 "from": {"id": 7, "is_bot": false, "first_name": "Demo"},
                 "chat": {"id": -42, "type": "group"},
-                "text": "İ🙂@QuipBot世界@QUIPBOT🚀"
+                "text": "İ🙂 @QuipBot 世界 @QUIPBOT 🚀"
             }
         }))
         .unwrap();
@@ -423,7 +506,7 @@ mod tests {
             extract_inbound_message(&update, Some("QuipBot"))
                 .unwrap()
                 .content,
-            InboundTelegramContent::Mention("İ🙂世界🚀".into())
+            InboundTelegramContent::Mention("İ🙂  世界  🚀".into())
         );
     }
 

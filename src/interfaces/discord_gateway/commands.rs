@@ -9,8 +9,8 @@ use sqlx::PgPool;
 const DEFAULT_LANG_A: &str = "es";
 const DEFAULT_LANG_B: &str = "ja";
 
-/// Entry point called by the message handler for any message starting with `!aiadmin`.
-/// `rest` is the text after the `!aiadmin` token (already trimmed).
+/// Entry point called by the message handler for any message starting with `!quip`.
+/// `rest` is the text after the `!quip` token (already trimmed).
 pub async fn dispatch(
     pool: &PgPool,
     is_admin: bool,

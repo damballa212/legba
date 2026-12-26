@@ -31,6 +31,9 @@ pub(crate) async fn transcribe_and_translate(
     if matches!(&input, AudioInput::LiveBase64("")) {
         return Err(AppError::Validation("audio_b64 is empty".into()));
     }
+    if matches!(&input, AudioInput::LiveBase64(data) if data.len() > audio::MAX_BASE64_BYTES) {
+        return Err(AppError::Validation("Audio exceeds 10 MiB".into()));
+    }
     let (key, url, model) = config
         .whisper_credentials()
         .ok_or_else(|| AppError::Config("No API key configured for transcription".into()))?;

@@ -41,7 +41,7 @@ pub async fn get(
     }))
 }
 
-/// Create or update a channel's translation config (used by `!aiadmin traduccion activar`).
+/// Create or update a channel's translation config (used by `!quip traduccion activar`).
 #[allow(clippy::too_many_arguments)]
 pub async fn upsert(
     pool: &PgPool,
@@ -89,7 +89,7 @@ fn require_write(rows: u64) -> AppResult<()> {
 }
 
 /// Toggle translation on/off for a channel that has already been configured
-/// (used by `!aiadmin traduccion desactivar`, and re-activation without changing languages).
+/// (used by `!quip traduccion desactivar`, and re-activation without changing languages).
 pub async fn set_enabled(
     pool: &PgPool,
     channel_id: &str,

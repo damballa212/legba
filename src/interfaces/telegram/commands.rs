@@ -7,9 +7,6 @@ use crate::core::{
     telegram::chat_config,
 };
 
-pub const DEFAULT_LANG_A: &str = "es";
-pub const DEFAULT_LANG_B: &str = "ru";
-
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
     Activate {
@@ -30,6 +27,7 @@ pub async fn dispatch(
     chat_id: i64,
     user_id: i64,
     admins: &[i64],
+    defaults: (&str, &str),
     rest: &str,
 ) -> String {
     let locale = Locale::from_command(rest);
@@ -47,10 +45,11 @@ pub async fn dispatch(
     };
     match action {
         Action::Status { chat_id } => match chat_config::get(pool, chat_id).await {
-            Ok(config) => status(locale, config.as_ref()),
+            Ok(config) => status(locale, config.as_ref(), defaults),
             Err(_) => locale.read_error(),
         },
-        Action::Deactivate { chat_id } => match chat_config::disable(pool, chat_id).await {
+        Action::Deactivate { chat_id } => match chat_config::disable(pool, chat_id, defaults).await
+        {
             Ok(()) => locale
                 .text(
                     "✅ Traducción desactivada en este chat.",
@@ -94,7 +93,11 @@ fn authorize(chat_id: i64, user_id: i64, admins: &[i64], rest: &str) -> Result<A
     }
 }
 
-fn status(locale: Locale, config: Option<&chat_config::ChatConfig>) -> String {
+fn status(
+    locale: Locale,
+    config: Option<&chat_config::ChatConfig>,
+    (a, b): (&str, &str),
+) -> String {
     match config {
         Some(cfg) => {
             let state = if cfg.translation_enabled {
@@ -105,7 +108,7 @@ fn status(locale: Locale, config: Option<&chat_config::ChatConfig>) -> String {
             format!("ℹ️ {state}: {} ↔ {}", cfg.lang_a, cfg.lang_b)
         }
         None => format!(
-            "ℹ️ {}: {DEFAULT_LANG_A} ↔ {DEFAULT_LANG_B}",
+            "ℹ️ {}: {a} ↔ {b}",
             locale.text(
                 "Traducción activa por defecto",
                 "Translation enabled by default"
@@ -145,7 +148,7 @@ mod tests {
     #[test]
     fn status_distinguishes_defaults_and_saved_settings() {
         assert_eq!(
-            status(Locale::English, None),
+            status(Locale::English, None, ("es", "ru")),
             "ℹ️ Translation enabled by default: es ↔ ru"
         );
         let mut cfg = chat_config::ChatConfig {
@@ -155,12 +158,12 @@ mod tests {
             lang_b: "de".into(),
         };
         assert_eq!(
-            status(Locale::Spanish, Some(&cfg)),
+            status(Locale::Spanish, Some(&cfg), ("es", "ru")),
             "ℹ️ Traducción desactivada: fr ↔ de"
         );
         cfg.translation_enabled = true;
         assert_eq!(
-            status(Locale::English, Some(&cfg)),
+            status(Locale::English, Some(&cfg), ("es", "ru")),
             "ℹ️ Translation enabled: fr ↔ de"
         );
     }
